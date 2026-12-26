@@ -1,0 +1,6 @@
+{
+  "name": "ARUU AI",
+  "description": "Ultra-futuristic personal AI assistant, Auto Developer with live preview, multi-voice Hindi & English audio studio, PDF suite, and customizable theme engine.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
