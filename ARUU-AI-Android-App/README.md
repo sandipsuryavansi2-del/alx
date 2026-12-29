@@ -1,0 +1,171 @@
+# ARUU AI — Android App (v1.0.31)
+
+ARUU AI web app ka poora Android Studio project (Kotlin + Jetpack Compose + WebView).
+Web app ka production build (`dist`) APK ke andar bundle hai, is liye app bina internet ke bhi
+open hoti hai (AI features ke liye internet chahiye). Web ke saare features Android par kaam karte hain:
+
+| Feature | Android implementation |
+|---|---|
+| **AI Chat** (Gemini built-in + streaming SSE) | Native Kotlin `AiEndpoints` → Gemini Interactions API, SSE stream bridge ke zariye |
+| **Voice Assistant / Voice Studio** (STT + TTS, Hindi/English voices) | Native Android `SpeechRecognizer` + `TextToSpeech` (Web Speech API shim) |
+| **Auto Developer** (project generate, live preview, ZIP import, fix) | `/api/ai/generate-project` + `/api/ai/fix-project` native port (markers + JSON schema) |
+| **PDF Maker / PDF AI** (text extract, summary, chat) | `/api/ai/analyze-pdf` (Gemini file input) + web PDF engine |
+| **Image Analyzer** | `/api/ai/analyze-image` (vision input) |
+| **Link Analyzer** | `/api/ai/analyze-url` (`url_context` tool + sources, SSRF-safe URL check) |
+| **Art / SVG Generator** | `/api/ai/generate-art` (SVG clean + preview) |
+| **Features Hub** (Phone Control, Pets, Snow, etc.) | Torch, volume, brightness, app-open via native bridge; pets/snow web UI |
+| **Settings** (providers: OpenRouter, Groq, OpenAI, Anthropic, DeepSeek, custom, local) | `/api/providers/proxy` + `/api/providers/models` native proxy (OpenAI/Anthropic/custom formats, streaming) |
+| **Model tester** (Gemini text / audio TTS / embedding) | `/api/ai/test-gemini-model` native |
+| **Exports** (Web ZIP + Android Studio ZIP) | Bundled `assets/exports/web-source.zip` & `android-template.zip` |
+| **Downloads** (audio WAV, SVG, JSON, ZIP…) | Native MediaStore download → `Downloads/ARUU AI/` |
+| **File picker** (PDF, images, ZIP import, JSON) | `onShowFileChooser` + Activity Result (multi-select supported) |
+| **Clipboard, external links** | Native bridge |
+
+---
+
+## 1. App kaise banayein (Build steps)
+
+**Requirements**
+- Android Studio **Ladybug (2024.2.1) ya us se naya** (AGP 8.7.2, Kotlin 2.0.21)
+- JDK 17 (Android Studio ka embedded JDK kaafi hai)
+- Android SDK Platform **35** + Build-Tools (Gradle khud download kar lega)
+
+**Steps**
+1. ZIP ko extract karein → folder `ARUU-AI-Android-App`.
+2. Android Studio → **Open** → `ARUU-AI-Android-App` folder select karein.
+3. Gradle sync hone dein (pehli baar internet chahiye, dependencies download hongi).
+4. Menu → **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+   - Ya terminal se: `./gradlew assembleDebug` (Windows: `gradlew.bat assembleDebug`)
+   - Debug APK yahan milegi: `app/build/outputs/apk/debug/app-debug.apk`
+   - Release (signed) ke liye Android Studio me apni keystore configure karein: **Build → Generate Signed App Bundle / APK**.
+5. APK ko phone par install karein (Unknown sources / Install unknown apps allow karein).
+
+> Note: Is project ko sandbox me Android SDK 35 + Gradle 8.9 ke sath compile karke debug APK verify ki gayi hai
+> (`assembleDebug`, package `com.aruu.ai.app`, versionName `1.0.31`). Sath me ready-to-install debug APK
+> (`ARUU-AI-v1.0.31-debug.apk`) bhi alag se di gayi hai — sirf install karke test karna ho to wahi use karein.
+> Play Store / release ke liye Android Studio me apni signing key ke sath **Generate Signed APK** karein.
+> (Release R8 build is sandbox ki limited memory par complete nahi hua; ProGuard keep rules `proguard-rules.pro` me mojood hain.)
+
+---
+
+## 2. Pehli baar app kholne par (First run)
+
+App kholte hi **ARUU AI Setup** screen aayegi:
+
+- **Gemini API Key** (built-in default provider ke liye zaroori): free key yahan se lein →
+  https://aistudio.google.com/app/apikey
+  Key sirf aapke phone par encrypted storage (`EncryptedSharedPreferences`, AES-256) me save hoti hai.
+- **Custom Backend URL** (optional): agar aapne ARUU AI ka Node server (`server.ts`) kahin deploy kiya hai
+  to URL daal dein. Phir har `/api/*` request us server par forward hogi (streaming waisi hi rahegi).
+  Khali chhodne par app ka native Kotlin AI engine use hoga.
+- **Save & Start** dabayein. Baad me key/backend badalne ke liye web app ke header me **⚙ (gear)** button
+  ya app ke setup screen se badal sakte hain.
+- **Skip for now**: agar aap Gemini use nahi karna chahte, to skip karke web ke **Settings** tab me
+  OpenRouter / Groq / OpenAI / Anthropic / DeepSeek / custom provider ki apni API key daal sakte hain.
+  Ye requests native proxy ke through jati hain, is liye browser CORS ka masla nahi aata.
+
+---
+
+## 3. Project structure
+
+```
+ARUU-AI-Android-App/
+├── settings.gradle.kts, build.gradle.kts, gradle.properties
+├── gradlew, gradlew.bat, gradle/wrapper/
+└── app/
+    ├── build.gradle.kts, proguard-rules.pro
+    └── src/main/
+        ├── AndroidManifest.xml
+        ├── assets/
+        │   ├── index.html, assets/…, src/assets/images/…   ← web app ka production build (dist)
+        │   ├── aruu/shim.js                                 ← document-start JS shim
+        │   └── exports/web-source.zip, android-template.zip ← Export ZIP features
+        ├── res/                                            ← icons, theme, strings
+        └── java/com/aruu/ai/app/
+            ├── MainActivity.kt          Compose host + WebView + file chooser + permissions
+            ├── config/SecureConfig.kt   Encrypted API key / backend URL storage
+            ├── bridge/AruuBridge.kt     @JavascriptInterface (window.AruuNative)
+            ├── ui/SetupScreen.kt        First-run / Settings screen (Compose)
+            ├── voice/NativeTts.kt       Android TextToSpeech ↔ speechSynthesis shim
+            ├── voice/NativeSpeech.kt    Android SpeechRecognizer ↔ SpeechRecognition shim
+            └── net/
+                ├── NetCore.kt           OkHttp client, streaming NetSink, RequestHandle
+                ├── GeminiApi.kt         Gemini Interactions API (SSE + non-stream + output parsing)
+                ├── AiEndpoints.kt       /api/ai/* ka native port (prompts/schemas server.ts se)
+                ├── ProviderProxy.kt     /api/providers/proxy & /models (OpenAI/Anthropic/custom)
+                └── AruuApiRouter.kt     /api/* router + external fetch proxy + exports
+```
+
+### Kaam kaise karta hai
+
+1. Web build `https://appassets.androidplatform.net/index.html` se load hota hai (`WebViewAssetLoader`
+   assets ko serve karta hai) — is liye secure origin milta hai aur WebCrypto / localStorage / blobs sab kaam karte hain.
+2. `aruu/shim.js` document-start par inject hota hai aur ye cheezein native bridge se replace karta hai:
+   - `fetch()` → `/api/*` native router ko, baaki cross-origin requests (provider `local` endpoint etc.)
+     native OkHttp proxy ko (CORS-free, streaming SSE support, AbortController support).
+   - `speechSynthesis` / `SpeechSynthesisUtterance` → Android TTS.
+   - `SpeechRecognition` / `webkitSpeechRecognition` → Android SpeechRecognizer (runtime mic permission maangta hai).
+   - Blob/data downloads (`<a download>`, `URL.createObjectURL`) → `Downloads/ARUU AI/` me save.
+   - `navigator.clipboard.writeText`, `window.open` external links.
+3. Header me inject hone wala **⚙ gear button** native settings screen kholta hai.
+
+---
+
+## 4. Permissions
+
+| Permission | Kyun |
+|---|---|
+| `INTERNET` | AI API calls, providers, fonts |
+| `RECORD_AUDIO` | Voice input (Assistant, Voice Studio) — runtime par maanga jata hai |
+| `WRITE_EXTERNAL_STORAGE` (maxSdk 28) | Purane Android par downloads |
+| Torch / volume / brightness / apps | Features Hub → Phone Control (best-effort; brightness ke liye system "Modify system settings" chahiye ho sakta hai) |
+
+---
+
+## 5. Zaroori notes / limitations
+
+- **Fonts ab offline bundled hain** (`assets/fonts/*.woff2`) — app kholte hi fonts load hote hain, Google Fonts par wait nahi karna padta.
+- **TTS / Speech Recognition** phone ke installed engines par depend karte hain (Google Speech Services / Google TTS).
+  Agar koi engine na ho to Voice features error dikha sakte hain — Play Store se "Speech Recognition & Synthesis" aur
+  "Google" app update karein.
+- **Phone Control** me Recents key / Do Not Disturb / kuch system actions third-party apps ke liye Android block karta hai;
+  wahan app log me saaf reason dikhata hai.
+- **Release build** ProGuard/R8 enabled hai; bridge class aur OkHttp ke keep rules `proguard-rules.pro` me hain.
+- Export ka **"Android Studio ZIP"** feature original starter template (`server/androidTemplate.ts`) hi deta hai,
+  jaisa web version deta tha. Is app ka apna full source code aapke paas ye project hai.
+- API keys web ke Settings me AES-GCM se encrypt hoti hain aur Gemini key native encrypted prefs me.
+
+## 6. Version
+
+- Package: `com.aruu.ai.app` · Label: **ARUU AI** · versionName `1.0.31` (versionCode 32)
+- v1.0.31: **Quiz Study Mode + clickable answers + pasted-question support** — AI Chat header me special "Study Mode" toggle: on karte hi koi bhi question/topic/pasted question bhejo, AI usi type ke questions bana kar clickable Study Mode quiz deta hai (radio options, click par turant CORRECT/WRONG + solution + shortcut). Quiz card me ab Study Mode default hai (Practice/Exam/Show Answers bhi), aur pasted question detect ho kar similar-type questions generate hote hain.
+- v1.0.31: **Smart Quiz Generator under AI Assistant** — AI Chat me quiz command detect hota hai (jaise "SSC GD Maths ke 20 questions banao"), AI se JSON quiz banata hai; QuizGenerator view message ke andar aata hai (Practice Mode: ek question at a time, select A-D, lock, CORRECT/WRONG, solution + shortcut; Exam Mode: full paper, timer, submit, result dashboard; Show Answers se poora answer key). Support all Indian exams/subjects, Hindi/English/Hinglish commands. **Teenon Visual FX bugs ka real fix + polish** — (1) **AI Animation:** generation ab dedicated animation-only system prompt use karta hai (pehle Auto Developer ka website/game prompt override kar raha tha, is liye cards/navbar/HUD buttons wali website banti thi); final preview par watchdog verify karta hai (blank / frozen / rAF-stall / website-UI detect) aur zarurat par khud Auto-Fix chalata hai (max 2 baar) + manual Auto-Fix button. (2) **AR Skull & X-Ray Hand:** mirrored cheek landmark dx ki wajah se `atan2 ≈ ±π` ho kar skull 180° ulta ho jata tha — ab visual-x se sort karke roll hamesha ±90° ke andar rehta hai, skull art (cranium, sockets, nose cavity, teeth arch, jaw, cheekbones, scanlines, hologram sweep) naya aur face landmarks par locked, hand bones (metacarpals + phalanges + knuckle arch) anatomical; detection loop ab face/hand ko stagger karta hai aur camera 640×480 hai, jisse overlay ~8-12 fps se ~30 fps tak smooth. (3) **Anime & Sketch Studio:** naya local (offline) Anime engine — edge-preserving bilateral smoothing + XDoG/Sobel clean ink lineart + cel-band posterization + vibrant anime grading + skin lift/highlights; Anime ab default style hai, PNG/WebM drawing-process export ke saath; Pencil/Charcoal/Edge/Color Art sab pehle jaise.
+- v1.0.28: **AI Animation Studio** (Features → Visual FX → AI Animation, aur AI Chat empty screen se direct shortcut) — AI chat me jo bolo uske hisaab se AI live code (HTML/CSS/JS Canvas/WebGL) stream karta hai, wahi code neeche live dikhta hai aur upar animation ka live preview chalti hai (Split / Preview / Code views, fullscreen, replay, copy, HTML download, Auto Developer me save, follow-up changes ke liye chat, 8 preset prompts jaise Sakura Tree, Anime Aura, 3D Galaxy, Fireworks, DNA Helix, Lotus, Cyberpunk City, Butterfly Garden; Gemini fail ho to enabled external providers par fallback). **Fixes:** AI Chat history drawer ab app launch par auto-open nahi hota; Particle Tree ka unwanted heading "3D Particle Tree — Grow Your Imagination" hata diya aur tree ka shape improve kiya (chhota thick trunk, root flare, dense umbrella canopy, glowing moss tufts, zyada falling petals).
+- v1.0.27: Visual FX Studio (Features → Visual FX) — teenon viral video effects app ke andar offline: (1) 3D Sakura particle tree (seed → branches → leaves → bloom, Auto Seasons green/winter/autumn/sakura, falling petals, touch orbit/zoom, PNG), (2) AR Skull & X-Ray Hand Camera (MediaPipe offline face + hand landmarks, neon skull mask, 21-point skeleton hands, sci-fi HUD, photo upload fallback, PNG capture + WebM recording), (3) Sketch → Color Art Studio me Color Illustration style + Drawing Process animation (paper → pencil → shading → color wash → final, line boil, flipbook pages, WebM export).
+- v1.0.26: Bugfix — mobile history drawer backdrop + empty chat cleanup, Voice Assistant TTS reply reliable (cancel ke baad delayed speak).
+- v1.0.25: AI Chat me website banao → live preview + Open in Auto Developer, Super Search, Project selector (ChatGPT jaisa), dono skill scopes chat me, mobile History, 3D model + Mind Map inline, aur Mind Map AI tab.
+- v1.0.24: Export ZIP section sab jagah se hata; skills do alag scopes (Auto Developer / AI Chat) + 600 tak import; AI Chat me "3d model bna do" ke liye live WebGL 3D preview (drag, PNG download).
+- v1.0.23: Bottom nav me Auto Developer + PDF Maker dono, Auto Developer me App Code/Android Project ZIP export card, aur GitHub Copilot Skills (awesome-copilot) auto-import preset.
+- v1.0.22: Bottom nav me PDF Maker ki jagah Auto Developer, aur enabled skills AI Chat + Auto Developer (generate, auto-fix, assistant) dono me inject hoti hain.
+- v1.0.21: Skills injection fix — har enabled skill ka excerpt prompt me jata hai (ek badi skill baaki ko block nahi karti), Code Agent me "Skills loaded" + prompt preview + step log.
+- v1.0.20: MCP tool arguments auto-fill connect ke baad bhi, required-hint, Auto-fill button, aur lambi tool description collapse (ab arguments box hamesha visible).
+- v1.0.19: MCP tool select par example arguments auto-fill + required args validation, aur coding skills ke liye quick GitHub presets (Anthropic/NVIDIA skills) import.
+- v1.0.18: Hosted MCP servers (DeepWiki, Context7) bina Termux ke "Add & Connect" se chal jate hain; local servers ke liye supergateway command catalog me hai.
+- v1.0.17: MCP & Skills tab — free MCP servers catalog (GitHub links + commands), MCP server add/connect/tool-call, GitHub se SKILL.md import, aur enabled skills Code Agent me inject hoti hain.
+- v1.0.16: TTS export devices ke liye free online TTS fallback (Google voice endpoint se asli speech → decoded WAV), taake Make Audio har phone par kaam kare.
+- v1.0.15: Auto Developer me futuristic website design rules, aur preview me "Open in Chrome" (loopback localhost server se generated site Chrome me khulti hai).
+- v1.0.14: TTS/Speak fixes (engine busy-state clear, best voice chunna, engine settings button, actionable errors), toolbar overlap fix, premium chat animations (message entrance, shimmer, gradient flow), aur styled PDF output + summary/answer PDF export.
+- v1.0.13: Voice Download Fix (Phase 1) — "Make Audio"/WAV export ab real Android TTS se banta hai (fake tone nahi), Hindi/English, speed/pitch support, chunked base64 transfer, aur TTS errors properly handle hote hain.
+- v1.0.12: Auto Developer preview bada + collapsible console, Sketch Studio (photo se live pencil/charcoal/edge sketch), 4 naye hologram orbs, Futuristic/Simple UI style toggle + Holo theme, aur Code Agent (generate → test → auto-fix loop).
+- v1.0.11: Voice hands-free continuous conversation (auto-restart listening, stop words), voice se screen actions (tap/type/scroll/global), kisi bhi app ko naam se open, aur island tap se app open.
+- v1.0.10: Screen Access & RGB Island panel Settings me bhi add, aur Features → Phone Control me shared panel.
+- v1.0.9: Screen Access (AccessibilityService) se screen read + tap/type/global actions, RGB Dynamic Island foreground overlay (color on/off), voice se alarm/music/YouTube/Google/ChatGPT actions, aur Notes ke liye shayari share flow.
+- v1.0.8: Chat message Speak ab toggle hai (Speak → Stop), speech cancel par proper end event, aur purane builds me dikh rahi toolbar comment line hat gayi.
+- v1.0.7: AI Chat screen bada + compact toolbar, PDF upload par summary auto-read aloud + Read Summary/Copy + Enter-to-ask, Auto Developer me project ZIP drag-drop import, aur naye ambient animations (Snow Storm, Autumn Leaves, Heart Rain) with reduced-motion fix.
+- v1.0.6: Gemini high-demand/limit handling — automatic retry with backoff, 60s cooldown ke baad dusre provider par switch, Auto Developer me fallback readiness hint.
+- v1.0.5: AI Chat composer bada + Camera button (system camera se live photo capture karke chat me attach), photo/PDF/mic actions alag row me.
+- v1.0.4: Free AI APIs Directory & Live Test Lab — 10 free-tier providers ke GET models link, automatic model detection, 1-tap live test, aur "Save as Provider"/"Use in Builder" actions.
+- v1.0.3: Custom API fixes — models ka automatic detect + auto-select, base URL se endpoint auto-fill, API key optional, clean upstream error messages, aur browser-compatible request headers.
+- v1.0.2: Auto Developer fixes — sandboxed preview me localStorage/alert shims, mobile viewport + touch-friendly game preview, AI Auto-Fix fallback parsing, empty-file protection, aur streaming recovery.
+- v1.0.1: Mobile toolbar/overflow fixes, auto-scroll + scroll-to-bottom button while answers stream, offline fonts, streaming/WebView performance optimizations, native WebView recovery + safe keyboard insets.
+- minSdk 26 (Android 8.0+) · targetSdk/compileSdk 35

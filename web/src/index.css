@@ -1,0 +1,575 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ---- Mobile / WebView stability & layout guards ---- */
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
+}
+
+@media (max-width: 767px) {
+  /* backdrop-filter is very expensive in Android WebView (causes lag while scrolling/animation) */
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  /* Vertical scroll areas must never become horizontally scrollable by accident */
+  .overflow-y-auto {
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* hue-rotate filter animation on the orb is GPU heavy on phones */
+  .animate-aruu-rgb {
+    animation: none !important;
+  }
+
+  /* Large blur filters on animated orb glow layers are expensive in mobile WebView — soften them */
+  .blur-xl {
+    filter: blur(8px) !important;
+  }
+
+  /* 10-orb gallery: show static orb previews on phones to keep scrolling smooth */
+  .aruu-orb-gallery *,
+  .aruu-orb-gallery {
+    animation: none !important;
+  }
+  .aruu-orb-gallery .blur-xl {
+    display: none !important;
+  }
+
+  /* Drop-shadow filters on continuously animated elements are costly — keep static box shadows instead */
+  .animate-aruu-float,
+  .animate-aruu-snow,
+  .animate-aruu-sakura,
+  .animate-aruu-neon-rain,
+  .animate-aruu-starlight,
+  .animate-aruu-firefly,
+  .animate-aruu-bubble {
+    filter: none !important;
+  }
+}
+
+:root {
+  --aruu-primary: #ec4899;
+  --aruu-secondary: #ef4444;
+  --aruu-accent: #3b82f6;
+  --aruu-purple: #8b5cf6;
+  --aruu-user-bubble: #ec4899;
+  --aruu-ai-bubble: #ffffff;
+  --aruu-font-display: 'Outfit', system-ui, sans-serif;
+  --aruu-font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --aruu-font-mono: 'JetBrains Mono', monospace;
+}
+
+.dark {
+  --aruu-ai-bubble: #131320;
+}
+
+body {
+  font-family: var(--aruu-font-body);
+}
+
+h1, h2, h3, .font-display {
+  font-family: var(--aruu-font-display);
+}
+
+code, pre, .font-mono {
+  font-family: var(--aruu-font-mono);
+}
+
+@keyframes aruu-spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes aruu-spin-reverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes aruu-gyro-x {
+  0%, 100% { transform: perspective(260px) rotateX(58deg) rotateY(-18deg) rotateZ(0deg); }
+  50% { transform: perspective(260px) rotateX(68deg) rotateY(22deg) rotateZ(180deg); }
+}
+
+@keyframes aruu-gyro-y {
+  0%, 100% { transform: perspective(260px) rotateY(60deg) rotateX(18deg) rotateZ(360deg); }
+  50% { transform: perspective(260px) rotateY(68deg) rotateX(-22deg) rotateZ(180deg); }
+}
+
+@keyframes aruu-pulse-orb {
+  0%, 100% { transform: scale(1); opacity: 0.86; }
+  50% { transform: scale(1.09); opacity: 1; }
+}
+
+@keyframes aruu-shockwave {
+  0% { transform: scale(0.55); opacity: 0.85; }
+  80% { transform: scale(1.22); opacity: 0.12; }
+  100% { transform: scale(1.3); opacity: 0; }
+}
+
+@keyframes aruu-holo-flicker {
+  0%, 100% { opacity: 0.92; }
+  45% { opacity: 0.72; }
+  50% { opacity: 1; }
+  75% { opacity: 0.8; }
+}
+
+@keyframes aruu-float {
+  0%, 100% { transform: translateY(0px) translateX(0px) rotate(0deg); }
+  33% { transform: translateY(-9px) translateX(5px) rotate(1.5deg); }
+  66% { transform: translateY(4px) translateX(-5px) rotate(-1.5deg); }
+}
+
+@keyframes aruu-pet-chew {
+  0%, 100% { transform: translateY(0px) scale(1, 1); }
+  25% { transform: translateY(-4px) scale(1.05, 0.95); }
+  50% { transform: translateY(1px) scale(0.96, 1.05); }
+  75% { transform: translateY(-3px) scale(1.04, 0.97); }
+}
+
+@keyframes aruu-pet-happy {
+  0%, 100% { transform: translateY(0px) rotate(0deg) scale(1, 1); }
+  20% { transform: translateY(2px) scale(1.07, 0.93); }
+  45% { transform: translateY(-11px) rotate(-6deg) scale(0.96, 1.07); }
+  75% { transform: translateY(-9px) rotate(6deg) scale(1.04, 0.98); }
+}
+
+@keyframes aruu-pet-play {
+  0%, 100% { transform: translateY(0px) rotate(0deg) scale(1); }
+  25% { transform: translateY(-12px) rotate(-10deg) scale(1.08); }
+  50% { transform: translateY(-4px) rotate(360deg) scale(1.04); }
+  75% { transform: translateY(-10px) rotate(370deg) scale(1.07); }
+}
+
+@keyframes aruu-pet-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.025, 0.978); }
+}
+
+@keyframes aruu-pet-blink {
+  0%, 44%, 48%, 92%, 96%, 100% { transform: scaleY(1); }
+  46%, 94% { transform: scaleY(0.08); }
+}
+
+@keyframes aruu-shadow-breathe {
+  0%, 100% { transform: scaleX(1); opacity: 0.34; }
+  50% { transform: scaleX(0.84); opacity: 0.2; }
+}
+
+@keyframes aruu-pet-wing {
+  0%, 100% { transform: scaleX(1) scaleY(1) rotate(0deg); }
+  50% { transform: scaleX(0.86) scaleY(1.06) rotate(-3deg); }
+}
+
+@keyframes aruu-pet-tail {
+  0%, 100% { transform: rotate(-8deg); }
+  50% { transform: rotate(10deg); }
+}
+
+@keyframes aruu-heart-rise {
+  0% { transform: translateY(6px) scale(0.6); opacity: 0; }
+  25% { opacity: 1; }
+  100% { transform: translateY(-26px) scale(1.15); opacity: 0; }
+}
+
+@keyframes aruu-snowfall {
+  0% {
+    transform: translate3d(0px, -10vh, 0) rotate(0deg) scale(0.85);
+    opacity: 0;
+  }
+  12% { opacity: 0.92; }
+  35% {
+    transform: translate3d(var(--snow-sway, 18px), 30vh, 0) rotate(110deg) scale(1);
+  }
+  68% {
+    transform: translate3d(calc(var(--snow-sway, 18px) * -0.75), 68vh, 0) rotate(230deg) scale(0.95);
+  }
+  90% { opacity: 0.88; }
+  100% {
+    transform: translate3d(var(--snow-sway, 18px), 108vh, 0) rotate(360deg) scale(0.85);
+    opacity: 0;
+  }
+}
+
+@keyframes aruu-sakura-fall {
+  0% {
+    transform: translate3d(0px, -10vh, 0) rotate(0deg) rotateX(0deg);
+    opacity: 0;
+  }
+  12% { opacity: 0.9; }
+  45% {
+    transform: translate3d(var(--snow-sway, 28px), 42vh, 0) rotate(140deg) rotateX(55deg);
+  }
+  88% { opacity: 0.85; }
+  100% {
+    transform: translate3d(calc(var(--snow-sway, 28px) * -0.5), 108vh, 0) rotate(320deg) rotateX(180deg);
+    opacity: 0;
+  }
+}
+
+@keyframes aruu-neon-rain {
+  0% {
+    transform: translate3d(20px, -15vh, 0) rotate(14deg);
+    opacity: 0;
+  }
+  15% { opacity: 0.85; }
+  85% { opacity: 0.8; }
+  100% {
+    transform: translate3d(-45px, 110vh, 0) rotate(14deg);
+    opacity: 0;
+  }
+}
+
+@keyframes aruu-starlight-twinkle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(0.55) rotate(0deg);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translate3d(0, -6px, 0) scale(1.25) rotate(45deg);
+    opacity: 1;
+  }
+}
+
+@keyframes aruu-firefly-drift {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) scale(0.75);
+    opacity: 0.2;
+  }
+  25% {
+    transform: translate3d(var(--snow-sway, 26px), -28px, 0) scale(1.2);
+    opacity: 0.95;
+  }
+  55% {
+    transform: translate3d(calc(var(--snow-sway, 26px) * -0.8), -52px, 0) scale(0.95);
+    opacity: 0.7;
+  }
+  80% {
+    transform: translate3d(14px, -16px, 0) scale(1.15);
+    opacity: 0.9;
+  }
+}
+
+@keyframes aruu-bubble-rise {
+  0% {
+    transform: translate3d(0px, 108vh, 0) scale(0.75);
+    opacity: 0;
+  }
+  15% { opacity: 0.72; }
+  50% {
+    transform: translate3d(var(--snow-sway, 22px), 52vh, 0) scale(1.04);
+  }
+  88% { opacity: 0.7; }
+  100% {
+    transform: translate3d(calc(var(--snow-sway, 22px) * -0.6), -12vh, 0) scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes aruu-rgb-shift {
+  0% { filter: hue-rotate(0deg); }
+  100% { filter: hue-rotate(360deg); }
+}
+
+@keyframes aruu-snowstorm {
+  0% {
+    transform: translate3d(-8px, -12vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  10% { opacity: 0.85; }
+  90% { opacity: 0.8; }
+  100% {
+    transform: translate3d(48px, 112vh, 0) rotate(28deg);
+    opacity: 0;
+  }
+}
+
+@keyframes aruu-heartfall {
+  0% {
+    transform: translate3d(0, -8vh, 0) rotate(-12deg) scale(0.7);
+    opacity: 0;
+  }
+  12% { opacity: 0.9; }
+  50% {
+    transform: translate3d(var(--snow-sway, 20px), 48vh, 0) rotate(14deg) scale(1);
+  }
+  100% {
+    transform: translate3d(calc(var(--snow-sway, 20px) * -0.6), 108vh, 0) rotate(-10deg) scale(0.9);
+    opacity: 0;
+  }
+}
+
+.animate-aruu-spin {
+  animation: aruu-spin-slow var(--orb-speed, 10s) linear infinite;
+}
+
+.animate-aruu-spin-reverse {
+  animation: aruu-spin-reverse var(--orb-speed, 14s) linear infinite;
+}
+
+.animate-aruu-gyro-x {
+  animation: aruu-gyro-x var(--orb-speed, 8s) linear infinite;
+}
+
+.animate-aruu-gyro-y {
+  animation: aruu-gyro-y calc(var(--orb-speed, 8s) * 1.15) linear infinite;
+}
+
+.animate-aruu-pulse {
+  animation: aruu-pulse-orb var(--orb-pulse-speed, 3s) ease-in-out infinite;
+}
+
+.animate-aruu-shockwave {
+  animation: aruu-shockwave calc(var(--orb-pulse-speed, 2.6s) * 1.1) cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-aruu-holo {
+  animation: aruu-holo-flicker 3.6s ease-in-out infinite;
+}
+
+.animate-aruu-float {
+  animation: aruu-float var(--pet-speed, 5s) ease-in-out infinite;
+}
+
+.animate-aruu-pet-chew {
+  animation: aruu-pet-chew 0.48s ease-in-out infinite;
+}
+
+.animate-aruu-pet-happy {
+  animation: aruu-pet-happy 0.72s ease-in-out infinite;
+}
+
+.animate-aruu-pet-play {
+  animation: aruu-pet-play 0.95s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-aruu-pet-breathe {
+  animation: aruu-pet-breathe 2.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.animate-aruu-pet-blink {
+  animation: aruu-pet-blink 4.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center center;
+}
+
+.animate-aruu-shadow-breathe {
+  animation: aruu-shadow-breathe var(--pet-speed, 5s) ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center center;
+}
+
+.animate-aruu-pet-wing {
+  animation: aruu-pet-wing 0.9s ease-in-out infinite;
+}
+
+.animate-aruu-pet-tail {
+  animation: aruu-pet-tail 1.4s ease-in-out infinite;
+}
+
+.animate-aruu-heart-rise {
+  animation: aruu-heart-rise 1.3s ease-out forwards;
+}
+
+.animate-aruu-rgb {
+  animation: aruu-rgb-shift 8s linear infinite;
+}
+
+.animate-aruu-snow {
+  animation: aruu-snowfall linear infinite;
+  will-change: transform, opacity;
+}
+
+.animate-aruu-sakura {
+  animation: aruu-sakura-fall ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-aruu-neon-rain {
+  animation: aruu-neon-rain linear infinite;
+  will-change: transform, opacity;
+}
+
+.animate-aruu-starlight {
+  animation: aruu-starlight-twinkle ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-aruu-firefly {
+  animation: aruu-firefly-drift ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-aruu-bubble {
+  animation: aruu-bubble-rise ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-aruu-snowstorm {
+  animation: aruu-snowstorm linear infinite;
+  will-change: transform, opacity;
+}
+
+.animate-aruu-heartfall {
+  animation: aruu-heartfall ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-aruu-autumn {
+  animation: aruu-sakura-fall ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-aruu-spin,
+  .animate-aruu-spin-reverse,
+  .animate-aruu-gyro-x,
+  .animate-aruu-gyro-y,
+  .animate-aruu-pulse,
+  .animate-aruu-shockwave,
+  .animate-aruu-holo,
+  .animate-aruu-float,
+  .animate-aruu-pet-chew,
+  .animate-aruu-pet-happy,
+  .animate-aruu-pet-play,
+  .animate-aruu-pet-breathe,
+  .animate-aruu-pet-blink,
+  .animate-aruu-shadow-breathe,
+  .animate-aruu-pet-wing,
+  .animate-aruu-pet-tail,
+  .animate-aruu-heart-rise,
+  .animate-aruu-rgb {
+    animation: none !important;
+  }
+  /* Ambient screen effects (snow, sakura, hearts...) are explicitly enabled by
+     the user in Orbs & Pets, so they keep animating even with reduced motion. */
+}
+
+/* Mini orb previews (toolbar / 10-orb selectors) are static to save GPU work */
+.aruu-orb-mini,
+.aruu-orb-mini * {
+  animation: none !important;
+}
+
+/* ---------------------------------------------------------------------------
+   UI Style: Futuristic (glow/glass) vs Simple (flat/calm)
+   --------------------------------------------------------------------------- */
+[data-ui-style='simple'] .backdrop-blur-xl,
+[data-ui-style='simple'] .backdrop-blur-md,
+[data-ui-style='simple'] .backdrop-blur-sm {
+  backdrop-filter: none !important;
+}
+
+[data-ui-style='simple'] [class*='shadow-'] {
+  box-shadow: none !important;
+}
+
+[data-ui-style='simple'] [class*='rounded-3xl'],
+[data-ui-style='simple'] [class*='rounded-2xl'] {
+  border-radius: 12px !important;
+}
+
+[data-ui-style='futuristic'] header {
+  position: relative;
+}
+
+[data-ui-style='futuristic'] header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--aruu-primary, #ec4899), transparent);
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Premium motion layer (chat, shimmer, gradient flow)
+   --------------------------------------------------------------------------- */
+@keyframes aruu-message-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+.aruu-message-in {
+  animation: aruu-message-in 0.3s ease-out both;
+}
+
+@keyframes aruu-gradient-flow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+.aruu-gradient-flow {
+  background-size: 200% 200% !important;
+  animation: aruu-gradient-flow 5s linear infinite;
+}
+
+@keyframes aruu-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.aruu-shimmer {
+  background-image: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.18) 45%, transparent 70%);
+  background-size: 200% 100%;
+  animation: aruu-shimmer 1.8s linear infinite;
+}
+
+@keyframes aruu-soft-pulse {
+  0%, 100% { opacity: 0.6; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.05); }
+}
+.aruu-soft-pulse {
+  animation: aruu-soft-pulse 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aruu-message-in,
+  .aruu-gradient-flow,
+  .aruu-shimmer,
+  .aruu-soft-pulse {
+    animation: none !important;
+  }
+}

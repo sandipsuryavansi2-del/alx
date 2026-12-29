@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ARUU AI</string>
+    <string name="accessibility_service_description">ARUU AI screen access: reads the visible screen for your AI assistant and performs taps, typing and navigation on your behalf. Nothing is sent anywhere unless you ask the assistant.</string>
+    <string name="island_channel_name">ARUU Voice Assistant</string>
+</resources>
