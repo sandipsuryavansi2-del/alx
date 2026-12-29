@@ -124,7 +124,7 @@ const AruuShell: React.FC = () => {
       {/* Main Content Viewport */}
       <div className="flex-1 flex flex-col min-w-0 h-full relative z-10">
         {/* Mobile Compact Top Header */}
-        <header className="md:hidden flex items-center justify-between gap-4 px-4 h-12 shrink-0 border-b border-slate-200 dark:border-white/10 bg-white/80 dark:bg-[#090912]/85 backdrop-blur-md">
+        <header className="md:hidden flex items-center justify-between gap-4 px-3 h-11 shrink-0 border-b border-slate-200 dark:border-white/10 bg-white/80 dark:bg-[#090912]/85 backdrop-blur-md">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src={appLogoUrl}
@@ -158,7 +158,7 @@ const AruuShell: React.FC = () => {
         </header>
 
         {/* Active View */}
-        <main className="flex-1 min-h-0 min-w-0 w-full overflow-hidden pb-16 md:pb-0">
+        <main className="flex-1 min-h-0 min-w-0 w-full overflow-hidden pb-14 md:pb-0">
           {activeTab === 'assistant' && <AssistantView />}
           {activeTab === 'voice' && <SpecialVoiceView />}
           {activeTab === 'features' && <FeaturesHubView />}
@@ -169,7 +169,7 @@ const AruuShell: React.FC = () => {
         {/* Mobile Bottom Navigation */}
         <nav
           aria-label="Mobile bottom navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 grid grid-cols-5 items-center border-t border-slate-200 dark:border-white/10 bg-white/90 dark:bg-[#090912]/90 backdrop-blur-xl"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 grid grid-cols-5 items-center border-t border-slate-200 dark:border-white/10 bg-white/90 dark:bg-[#090912]/90 backdrop-blur-xl"
         >
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;

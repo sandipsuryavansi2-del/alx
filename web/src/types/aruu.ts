@@ -1,3 +1,5 @@
+import type { Quiz } from '../utils/quiz';
+
 export type MainTab = 'assistant' | 'voice' | 'features' | 'pdf' | 'settings';
 
 export type FeatureModule =
@@ -152,6 +154,8 @@ export interface ChatMessage {
   sources?: ChatSource[];
   attachmentNames?: string[];
   providerUsed?: string;
+  /** Clickable Study Mode quiz generated for this assistant message (persisted with chat). */
+  quiz?: Quiz;
 }
 
 export interface ChatSession {

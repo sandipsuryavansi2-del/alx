@@ -11,6 +11,7 @@ import {
   FileText,
   Globe,
   Heart,
+  History as HistoryIcon,
   ImagePlus,
   Mic,
   Pin,
@@ -20,6 +21,7 @@ import {
   Search,
   Send,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -91,8 +93,8 @@ export const AssistantView: React.FC = () => {
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [messageModels, setMessageModels] = useState<Record<string, ModelSpec>>({});
   const [messageMindMaps, setMessageMindMaps] = useState<Record<string, MindMapSpec>>({});
-  const [messageQuizzes, setMessageQuizzes] = useState<Record<string, Quiz>>({});
   const [quizStudyMode, setQuizStudyMode] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [messageProjects, setMessageProjects] = useState<Record<string, AutoDevProject>>({});
   const [superSearch, setSuperSearch] = useState(false);
   const [skillsPanelOpen, setSkillsPanelOpen] = useState(false);
@@ -115,6 +117,7 @@ export const AssistantView: React.FC = () => {
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const autoFollowRef = useRef(true);
   const programmaticScrollRef = useRef(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
@@ -158,6 +161,13 @@ export const AssistantView: React.FC = () => {
   const lastMessage = activeSession?.messages[activeSession.messages.length - 1];
   const lastMessageLength = lastMessage?.content.length ?? 0;
   const messageCount = activeSession?.messages.length ?? 0;
+
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [input, quizStudyMode]);
 
   useLayoutEffect(() => {
     // Switching chat: jump straight to the latest message and follow new output again.
@@ -470,20 +480,58 @@ export const AssistantView: React.FC = () => {
     }
   };
 
-  const tryGenerateQuiz = async (text: string): Promise<Quiz | null> => {
+  const tryGenerateQuiz = async (
+    text: string,
+    quizAttachments: ChatAttachment[] = [],
+    signal?: AbortSignal,
+    history: Array<{ role: 'user' | 'assistant'; content: string }> = []
+  ): Promise<Quiz | null> => {
     try {
       const resp = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal,
         body: JSON.stringify({
           stream: false,
           systemInstruction: QUIZ_GENERATOR_INSTRUCTION,
-          messages: [{ role: 'user', content: text }],
+          attachments: quizAttachments.map((a) => ({
+            kind: a.kind,
+            mimeType: a.mimeType,
+            data: a.data,
+          })),
+          messages: [...history, { role: 'user', content: text }],
         }),
       });
       const data = await resp.json();
       if (!resp.ok) return null;
-      return parseQuiz(String(data.text || ''));
+      const raw = String(data.text || '');
+      const first = parseQuiz(raw);
+      if (first) return first;
+      if (!raw.trim() || signal?.aborted) return null;
+
+      // One repair pass: ask the model to convert its plain-text quiz into strict JSON.
+      const repairResp = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          stream: false,
+          systemInstruction: QUIZ_GENERATOR_INSTRUCTION,
+          messages: [
+            ...history,
+            { role: 'user', content: text },
+            { role: 'assistant', content: raw.slice(0, 6000) },
+            {
+              role: 'user',
+              content:
+                'Convert the quiz above into the required strict JSON schema only. Keep every question, all 4 options A-D, the correct answer key, solution and shortcut. Return JSON only.',
+            },
+          ],
+        }),
+      });
+      if (!repairResp.ok) return null;
+      const repairData = await repairResp.json();
+      return parseQuiz(String(repairData.text || ''));
     } catch {
       return null;
     }
@@ -529,7 +577,10 @@ export const AssistantView: React.FC = () => {
     const defaultAttachmentPrompt = hasPdf
       ? 'Read and summarize this PDF clearly, highlighting key points.'
       : 'Analyze this photo in detail and answer clearly.';
-    const promptText = rawPromptText || defaultAttachmentPrompt;
+    const lastUserMessage = overrideMessages
+      ? [...overrideMessages].reverse().find((m) => m.role === 'user')
+      : undefined;
+    const promptText = rawPromptText || lastUserMessage?.content || defaultAttachmentPrompt;
 
     let updatedMessages: ChatMessage[];
     if (overrideMessages) {
@@ -579,6 +630,75 @@ export const AssistantView: React.FC = () => {
     const controller = new AbortController();
     abortRef.current = controller;
 
+    // Study Mode / quiz request: generate the clickable quiz directly (JSON schema)
+    // instead of streaming raw text questions. Raw chat remains the fallback.
+    const quizFlowRequested = quizStudyMode || looksLikeQuizRequest(promptText);
+
+    if (quizFlowRequested) {
+      const quizHistory = updatedMessages
+        .slice(0, -1)
+        .slice(-4)
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 1200) }));
+      const quiz = await tryGenerateQuiz(
+        promptText,
+        currentAttachments,
+        controller.signal,
+        quizHistory
+      );
+      if (quiz) {
+        const summary = `📚 **${quizStudyMode ? 'Study Mode quiz' : 'Quiz'} ready** — ${quiz.questions.length} questions${
+          quiz.subject ? ` · ${quiz.subject}` : ''
+        }${quiz.topic ? ` · ${quiz.topic}` : ''}. Neeche options par click karke answer do; sahi/galat turant dikhega.`;
+        autoFollowRef.current = false;
+        setShowScrollDown(false);
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === activeSession.id
+              ? {
+                  ...s,
+                  updatedAt: Date.now(),
+                  messages: s.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          content: summary,
+                          quiz,
+                          providerUsed: activeProvider?.displayName,
+                        }
+                      : m
+                  ),
+                }
+              : s
+          )
+        );
+        setIsGenerating(false);
+        setOrbThinking(false);
+        setOrbSpeaking(false);
+        abortRef.current = null;
+        window.setTimeout(() => {
+          const node = document.getElementById(`aruu-${assistantMsgId}`);
+          if (node && typeof node.scrollIntoView === 'function') {
+            node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }, 180);
+        return;
+      }
+      if (controller.signal.aborted) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === activeSession.id
+              ? { ...s, messages: s.messages.filter((m) => m.id !== assistantMsgId) }
+              : s
+          )
+        );
+        setIsGenerating(false);
+        setOrbThinking(false);
+        setOrbSpeaking(false);
+        abortRef.current = null;
+        return;
+      }
+    }
+
     const skillsText = allSkillsText();
     const project = projects.find((p) => p.id === activeProjectId);
     const projectContext = project
@@ -605,6 +725,7 @@ export const AssistantView: React.FC = () => {
         : baseOrder;
 
     let succeeded = false;
+    let lastAssistantText = '';
     let lastError = 'All configured AI providers failed.';
 
     for (const provider of tryProviderOrder) {
@@ -739,6 +860,7 @@ export const AssistantView: React.FC = () => {
             flushTimer = null;
           }
 
+          lastAssistantText = fullText || 'Done.';
           setSessions((prev) =>
             prev.map((s) =>
               s.id === activeSession.id
@@ -746,7 +868,7 @@ export const AssistantView: React.FC = () => {
                     ...s,
                     messages: s.messages.map((m) =>
                       m.id === assistantMsgId
-                        ? { ...m, content: fullText || 'Done.', sources, providerUsed: provider.displayName }
+                        ? { ...m, content: lastAssistantText, sources, providerUsed: provider.displayName }
                         : m
                     ),
                   }
@@ -773,6 +895,7 @@ export const AssistantView: React.FC = () => {
           if (!resp.ok) throw new Error(`Local AI HTTP ${resp.status}`);
           const json = await resp.json();
           const text = json?.choices?.[0]?.message?.content || json?.response || '';
+          lastAssistantText = text;
           setSessions((prev) =>
             prev.map((s) =>
               s.id === activeSession.id
@@ -823,6 +946,7 @@ export const AssistantView: React.FC = () => {
           });
           const data = await resp.json();
           if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+          lastAssistantText = data.text || '';
           setSessions((prev) =>
             prev.map((s) =>
               s.id === activeSession.id
@@ -863,9 +987,35 @@ export const AssistantView: React.FC = () => {
       if (map) setMessageMindMaps((prev) => ({ ...prev, [assistantMsgId]: map }));
     }
 
-    if (succeeded && (quizStudyMode || looksLikeQuizRequest(promptText))) {
-      const quiz = await tryGenerateQuiz(promptText);
-      if (quiz) setMessageQuizzes((prev) => ({ ...prev, [assistantMsgId]: quiz }));
+    if (succeeded && quizFlowRequested) {
+      // Last resort: the normal chat returned plain-text MCQs — convert them into
+      // a clickable quiz card instead of leaving raw question text.
+      const fallbackQuiz = parseQuiz(lastAssistantText);
+      if (fallbackQuiz) {
+        const summary = `📚 **Quiz ready** — ${fallbackQuiz.questions.length} questions${
+          fallbackQuiz.subject ? ` · ${fallbackQuiz.subject}` : ''
+        }. Neeche options par click karke answer do.`;
+        autoFollowRef.current = false;
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === activeSession.id
+              ? {
+                  ...s,
+                  updatedAt: Date.now(),
+                  messages: s.messages.map((m) =>
+                    m.id === assistantMsgId ? { ...m, content: summary, quiz: fallbackQuiz } : m
+                  ),
+                }
+              : s
+          )
+        );
+        window.setTimeout(() => {
+          const node = document.getElementById(`aruu-${assistantMsgId}`);
+          if (node && typeof node.scrollIntoView === 'function') {
+            node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }, 160);
+      }
     }
 
     if (succeeded && looksLikeModelRequest(promptText)) {
@@ -935,6 +1085,153 @@ export const AssistantView: React.FC = () => {
     } else {
       navigator.clipboard.writeText(text);
     }
+  };
+
+  const renderToolControls = () => {
+    const base =
+      'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0';
+    const idle = 'border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300';
+    const skillsCount = (() => {
+      try {
+        return (
+          JSON.parse(localStorage.getItem('aruu_chat_skills_v1') || '[]').length +
+          JSON.parse(localStorage.getItem('aruu_code_skills_v1') || '[]').length
+        );
+      } catch {
+        return 0;
+      }
+    })();
+    return (
+      <>
+        <select
+          aria-label="Active Project"
+          value={activeProjectId || ''}
+          onChange={(e) => setActiveProjectId(e.target.value)}
+          className="px-2 py-1.5 rounded-lg text-[11px] bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 max-w-[140px] truncate"
+          title="ChatGPT jaisa project context"
+        >
+          <option value="">No project</option>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id} className="bg-white dark:bg-slate-900">
+              {p.title}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => setSuperSearch((v) => !v)}
+          aria-pressed={superSearch}
+          className={`${base} ${
+            superSearch ? 'border-cyan-500 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300' : idle
+          }`}
+          title="Super Search: web research + skills + sources"
+        >
+          Super Search{superSearch ? ' ON' : ''}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSkillsPanelOpen((v) => !v)}
+          className={`${base} border-pink-500/40 text-pink-500`}
+          title="Enabled skills (chat + code) see karo"
+        >
+          Skills ({skillsCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setVoiceOrbOpen(true)}
+          aria-label="Open Voice Orb Assistant"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white whitespace-nowrap shadow-sm hover:opacity-95 shrink-0"
+          style={{
+            background: `linear-gradient(135deg, ${theme.primaryColor}, ${theme.accentColor})`,
+          }}
+        >
+          <Mic className="w-3.5 h-3.5" />
+          <span>Voice Orb</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setGeminiSpecialOpen((v) => !v)}
+          aria-label="Gemini Special Engine"
+          aria-pressed={geminiSpecialOpen}
+          title="Gemini Special"
+          className={`${base} ${
+            geminiSpecialOpen
+              ? 'border-purple-500/70 bg-purple-500/15 text-purple-600 dark:text-purple-300'
+              : idle
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5 text-purple-500" />
+          <span>Gemini Special</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioDockOpen((v) => !v)}
+          aria-label="Orbs and Pets Studio"
+          aria-pressed={studioDockOpen}
+          title={`Orbs & Pets (${ORB_CATALOG.length})`}
+          className={`${base} ${
+            studioDockOpen
+              ? 'border-pink-500/60 bg-pink-500/15 text-pink-600 dark:text-pink-300'
+              : idle
+          }`}
+        >
+          <FuturisticOrb size={20} />
+          <span>Orbs &amp; Pets ({ORB_CATALOG.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setUseWebSearch((v) => !v)}
+          aria-label="Toggle Web Search"
+          aria-pressed={useWebSearch}
+          title="Web Search"
+          className={`${base} ${
+            useWebSearch
+              ? 'border-blue-500/60 bg-blue-500/15 text-blue-600 dark:text-blue-300'
+              : idle
+          }`}
+        >
+          <Globe className="w-3.5 h-3.5" />
+          <span>Web Search</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setQuizStudyMode((v) => !v)}
+          aria-label="Toggle Quiz Study Mode"
+          aria-pressed={quizStudyMode}
+          title="Quiz Study Mode: koi bhi question ya topic likho/paste karo, AI usi type ke clickable questions bana dega"
+          className={`${base} ${
+            quizStudyMode
+              ? 'border-emerald-500/70 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+              : idle
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 text-emerald-500" />
+          <span>{quizStudyMode ? 'Study Mode ON' : 'Study Mode'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleExportChatPdf}
+          disabled={!activeSession || activeSession.messages.length === 0}
+          aria-label="Export chat as PDF"
+          title="Chat PDF"
+          className={`${base} ${idle} disabled:opacity-40`}
+        >
+          <FileText className="w-3.5 h-3.5 text-pink-500" />
+          <span>Chat PDF</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleExportChat}
+          disabled={!activeSession || activeSession.messages.length === 0}
+          aria-label="Download chat as Markdown"
+          title="Download Markdown"
+          className={`${base} ${idle} disabled:opacity-40`}
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>MD</span>
+        </button>
+      </>
+    );
   };
 
   return (
@@ -1028,193 +1325,88 @@ export const AssistantView: React.FC = () => {
 
       {/* Main Conversation Canvas */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Toolbar (wraps cleanly on mobile so buttons never overlap) */}
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2 sm:px-4 py-1.5 border-b border-slate-200 dark:border-white/10 bg-white/60 dark:bg-[#0a0a13]/75 backdrop-blur-md">
-          <div className="flex items-center gap-2 min-w-0 flex-1 basis-full sm:basis-auto">
-            <button
-              type="button"
-              onClick={() => setHistoryOpen((v) => !v)}
-              className="hidden lg:inline-flex px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 whitespace-nowrap shrink-0"
-            >
-              {historyOpen ? 'Hide History' : 'Show History'}
-            </button>
-            <button
-              type="button"
-              onClick={handleNewChat}
-              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-white whitespace-nowrap shrink-0"
-              style={{ backgroundColor: theme.primaryColor }}
-            >
-              <Plus className="w-3.5 h-3.5" /> New
-            </button>
-            <button
-              type="button"
-              onClick={() => setHistoryOpen((v) => !v)}
-              className="lg:hidden px-2 py-1.5 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-white/10 shrink-0"
-            >
-              History
-            </button>
-            <select
-              aria-label="Select AI Provider"
-              value={activeProvider?.id || ''}
-              onChange={(e) => setActiveProviderId(e.target.value)}
-              className="min-w-0 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-200 max-w-[160px] sm:max-w-[220px] truncate shrink-0"
-            >
-              {enabledProviders.map((p) => (
-                <option key={p.id} value={p.id} className="bg-white dark:bg-slate-900">
-                  {p.displayName} ({p.model})
-                </option>
-              ))}
-            </select>
+        {/* Toolbar — mobile: one compact row + collapsible Tools panel for more reading space */}
+        <div className="shrink-0 border-b border-slate-200 dark:border-white/10 bg-white/60 dark:bg-[#0a0a13]/75 backdrop-blur-md">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-none">
+              <button
+                type="button"
+                onClick={() => setHistoryOpen((v) => !v)}
+                className="hidden lg:inline-flex px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 whitespace-nowrap shrink-0"
+              >
+                {historyOpen ? 'Hide History' : 'Show History'}
+              </button>
+              <button
+                type="button"
+                onClick={handleNewChat}
+                aria-label="New chat"
+                title="New chat"
+                className="lg:hidden w-10 h-10 rounded-lg text-white inline-flex items-center justify-center shrink-0"
+                style={{ backgroundColor: theme.primaryColor }}
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen((v) => !v)}
+                aria-label="Chat history"
+                title="Chat history"
+                className="lg:hidden w-10 h-10 rounded-lg border border-slate-200 dark:border-white/10 inline-flex items-center justify-center shrink-0"
+              >
+                <HistoryIcon className="w-4 h-4" />
+              </button>
+              <select
+                aria-label="Select AI Provider"
+                value={activeProvider?.id || ''}
+                onChange={(e) => setActiveProviderId(e.target.value)}
+                className="min-w-0 flex-1 sm:flex-none h-10 sm:h-auto px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-200 sm:max-w-[220px] truncate"
+              >
+                {enabledProviders.map((p) => (
+                  <option key={p.id} value={p.id} className="bg-white dark:bg-slate-900">
+                    {p.displayName} ({p.model})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setQuizStudyMode((v) => !v)}
+                aria-label="Toggle Quiz Study Mode"
+                aria-pressed={quizStudyMode}
+                title="Study Mode: question/topic/pasted question bhejo — usi type ke clickable questions milenge"
+                className={`sm:hidden h-10 px-2 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1 shrink-0 ${
+                  quizStudyMode
+                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5 text-emerald-500" />
+                <span>{quizStudyMode ? 'Study ON' : 'Study Mode'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setToolsOpen((v) => !v)}
+                aria-label="More chat tools"
+                aria-expanded={toolsOpen}
+                title="More tools"
+                className={`sm:hidden w-10 h-10 rounded-lg border inline-flex items-center justify-center shrink-0 ${
+                  toolsOpen
+                    ? 'border-fuchsia-500 bg-fuchsia-500/10 text-fuchsia-600 dark:text-fuchsia-300'
+                    : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="hidden sm:flex flex-wrap items-center gap-1.5">
+              {renderToolControls()}
+            </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <select
-              aria-label="Active Project"
-              value={activeProjectId || ''}
-              onChange={(e) => setActiveProjectId(e.target.value)}
-              className="px-2 py-1.5 rounded-lg text-[11px] bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 max-w-[130px] truncate"
-              title="ChatGPT jaisa project context"
-            >
-              <option value="">No project</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id} className="bg-white dark:bg-slate-900">
-                  {p.title}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => setSuperSearch((v) => !v)}
-              aria-pressed={superSearch}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border ${
-                superSearch
-                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-500'
-                  : 'border-slate-200 dark:border-white/10'
-              }`}
-              title="Super Search: web research + skills + sources"
-            >
-              Super Search {superSearch ? 'ON' : ''}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSkillsPanelOpen((v) => !v)}
-              className="px-2 py-1.5 rounded-lg text-[11px] font-semibold border border-pink-500/40 text-pink-500"
-              title="Enabled skills (chat + code) see karo"
-            >
-              Skills ({(() => {
-                try {
-                  return JSON.parse(localStorage.getItem('aruu_chat_skills_v1') || '[]').length +
-                    JSON.parse(localStorage.getItem('aruu_code_skills_v1') || '[]').length;
-                } catch {
-                  return 0;
-                }
-              })()})
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 md:gap-2 w-full sm:w-auto">
-      <button
-        type="button"
-        onClick={() => setVoiceOrbOpen(true)}
-        aria-label="Open Voice Orb Assistant"
-        className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold text-white whitespace-nowrap shadow-sm hover:opacity-95 shrink-0"
-        style={{
-          background: `linear-gradient(135deg, ${theme.primaryColor}, ${theme.accentColor})`,
-        }}
-      >
-        <Mic className="w-3.5 h-3.5" />
-        <span>Voice Orb</span>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => setGeminiSpecialOpen((v) => !v)}
-        aria-label="Gemini Special Engine"
-        aria-pressed={geminiSpecialOpen}
-        title="Gemini Special"
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
-          geminiSpecialOpen
-            ? 'border-purple-500/70 bg-purple-500/15 text-purple-600 dark:text-purple-300'
-            : 'border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300 hover:border-purple-500/40'
-        }`}
-      >
-        <Sparkles className="w-3.5 h-3.5 text-purple-500" />
-        <span className="hidden sm:inline">Gemini Special</span>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => setStudioDockOpen((v) => !v)}
-        aria-label="Orbs and Pets Studio"
-        aria-pressed={studioDockOpen}
-        title={`Orbs & Pets (${ORB_CATALOG.length})`}
-        className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-          studioDockOpen
-            ? 'border-pink-500/60 bg-pink-500/15 text-pink-600 dark:text-pink-300'
-            : 'border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300 hover:border-pink-500/40'
-        }`}
-      >
-        <FuturisticOrb size={24} />
-        <span className="hidden sm:inline">{`Orbs & Pets (${ORB_CATALOG.length})`}</span>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => setUseWebSearch((v) => !v)}
-        aria-label="Toggle Web Search"
-        aria-pressed={useWebSearch}
-        title="Web Search"
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-          useWebSearch
-            ? 'border-blue-500/60 bg-blue-500/15 text-blue-600 dark:text-blue-300'
-            : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-        }`}
-      >
-        <Globe className="w-3.5 h-3.5" />
-        <span className="hidden sm:inline">Web Search</span>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => setQuizStudyMode((v) => !v)}
-        aria-label="Toggle Quiz Study Mode"
-        aria-pressed={quizStudyMode}
-        title="Quiz Study Mode: koi bhi question ya topic likho/paste karo, AI usi type ke clickable questions bana dega"
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
-          quizStudyMode
-            ? 'border-emerald-500/70 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-            : 'border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300 hover:border-emerald-500/40'
-        }`}
-      >
-        <BookOpen className="w-3.5 h-3.5 text-emerald-500" />
-        <span className="hidden sm:inline">Study Mode</span>
-      </button>
-
-      <button
-        type="button"
-        onClick={handleExportChatPdf}
-        disabled={!activeSession || activeSession.messages.length === 0}
-        aria-label="Export chat as PDF"
-        title="Chat PDF"
-        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 disabled:opacity-40 whitespace-nowrap"
-      >
-        <FileText className="w-3.5 h-3.5 text-pink-500" />
-        <span className="hidden sm:inline">Chat PDF</span>
-      </button>
-
-      <button
-        type="button"
-        onClick={handleExportChat}
-        disabled={!activeSession || activeSession.messages.length === 0}
-        aria-label="Download chat as Markdown"
-        title="Download Markdown"
-        className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 disabled:opacity-40 whitespace-nowrap"
-      >
-        <Download className="w-3.5 h-3.5" />
-        MD
-      </button>
-    </div>
-  </div>
+          {toolsOpen && (
+            <div className="sm:hidden border-t border-slate-200 dark:border-white/10 px-2 py-2 bg-white/85 dark:bg-[#0b0b16]/95">
+              <div className="flex flex-wrap items-center gap-1.5">{renderToolControls()}</div>
+            </div>
+          )}
+        </div>
 
         {skillsPanelOpen && (
           <div className="border-b border-slate-200 dark:border-white/10 bg-pink-500/5 px-4 py-2.5 text-[11px] space-y-1">
@@ -1567,7 +1759,7 @@ export const AssistantView: React.FC = () => {
           }}
           onDragLeave={() => setIsDraggingFiles(false)}
           onDrop={handleDropFiles}
-          className="absolute inset-0 overflow-y-auto overflow-x-hidden px-3 md:px-8 py-3 md:py-6 overscroll-contain"
+          className="absolute inset-0 overflow-y-auto overflow-x-hidden px-2 sm:px-4 md:px-8 py-2 sm:py-4 md:py-6 overscroll-contain"
           style={{ fontSize: `${theme.fontSize}px` }}
         >
           {isDraggingFiles && (
@@ -1667,13 +1859,22 @@ export const AssistantView: React.FC = () => {
                 const isUser = msg.role === 'user';
                 const isLastAssistant =
                   !isUser && idx === activeSession.messages.length - 1;
+                const hasQuiz = !isUser && Boolean(msg.quiz);
                 return (
                   <div
                     key={msg.id}
-                    className={`aruu-message-in flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                    id={`aruu-${msg.id}`}
+                    style={hasQuiz ? { animation: 'none' } : undefined}
+                    className={`aruu-message-in flex flex-col ${isUser ? 'items-end' : 'items-start'} ${
+                      hasQuiz ? 'relative z-[60]' : ''
+                    }`}
                   >
                     <div
-                      className={`max-w-[92%] sm:max-w-[88%] md:max-w-[78%] min-w-0 break-words px-4 py-3 border ${
+                      className={`${
+                        hasQuiz
+                          ? 'w-full max-w-full px-2.5 py-2.5 sm:px-4 sm:py-3'
+                          : 'max-w-[94%] sm:max-w-[90%] md:max-w-[78%] px-3.5 py-2.5 sm:px-4 sm:py-3'
+                      } min-w-0 break-words border ${
                         isUser
                           ? 'text-white border-transparent shadow-sm'
                           : 'text-slate-900 dark:text-slate-100 border-slate-200 dark:border-white/10'
@@ -1704,9 +1905,9 @@ export const AssistantView: React.FC = () => {
                               <MindMapPreview spec={messageMindMaps[msg.id]} />
                             </div>
                           )}
-                          {messageQuizzes[msg.id] && (
+                          {msg.quiz && (
                             <div className="mt-2">
-                              <QuizGenerator spec={messageQuizzes[msg.id]} />
+                              <QuizGenerator spec={msg.quiz} />
                             </div>
                           )}
                           {messageProjects[msg.id] && (
@@ -1877,7 +2078,7 @@ export const AssistantView: React.FC = () => {
 
         {/* Error Banner */}
         {errorMsg && (
-          <div className="mx-4 md:mx-8 mb-2 px-4 py-2.5 rounded-xl border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-300 text-xs flex items-center justify-between gap-2">
+          <div className="mx-2 sm:mx-4 md:mx-8 mb-1.5 px-3 py-2 rounded-xl border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-300 text-xs flex items-center justify-between gap-2">
             <span className="min-w-0 break-words">{errorMsg}</span>
             <span className="flex items-center gap-2 shrink-0">
               {/tts|voice|audio|speak/i.test(errorMsg) && (
@@ -1902,14 +2103,19 @@ export const AssistantView: React.FC = () => {
         )}
 
         {/* Composer */}
-        <div className="px-3 md:px-8 pb-3 pt-1.5 border-t border-slate-200 dark:border-white/10 bg-white/75 dark:bg-[#0a0a13]/85 backdrop-blur-md">
+        <div className="shrink-0 px-2 sm:px-4 md:px-8 pb-2 pt-1.5 border-t border-slate-200 dark:border-white/10 bg-white/75 dark:bg-[#0a0a13]/85 backdrop-blur-md">
           {quizStudyMode && (
-            <div className="max-w-4xl mx-auto mb-2 px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
-              <span>📚 Study Mode ON — koi bhi question ya topic likho/paste karo; AI usi type ke questions bana kar clickable quiz dega.</span>
+            <div className="max-w-4xl mx-auto mb-1.5 px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+              <span
+                className="truncate"
+                title="Study Mode ON — koi bhi question ya topic likho/paste karo; AI usi type ke questions bana kar clickable quiz dega."
+              >
+                📚 Study Mode ON — question/topic/paste karo, same-type clickable quiz milega.
+              </span>
               <button
                 type="button"
                 onClick={() => setQuizStudyMode(false)}
-                className="shrink-0 px-2 py-0.5 rounded-lg border border-emerald-500/40 font-semibold"
+                className="shrink-0 px-2 py-0.5 rounded-md border border-emerald-500/40 font-semibold"
               >
                 Off
               </button>
@@ -1950,7 +2156,7 @@ export const AssistantView: React.FC = () => {
             </div>
           )}
 
-          <div className="max-w-4xl mx-auto space-y-2">
+          <div className="max-w-4xl mx-auto space-y-1.5">
             <input
               ref={photoInputRef}
               type="file"
@@ -1977,7 +2183,8 @@ export const AssistantView: React.FC = () => {
             />
 
             <textarea
-              rows={3}
+              ref={composerRef}
+              rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onPaste={handlePasteFiles}
@@ -1987,16 +2194,20 @@ export const AssistantView: React.FC = () => {
                   sendMessage();
                 }
               }}
-              placeholder={quizStudyMode ? 'Study Mode: koi bhi question ya topic likho/paste karo — usi type ke clickable questions banaunga...' : `Message ${identity.assistantName}, paste a Photo, or attach a PDF...`}
-              className="w-full min-h-[76px] max-h-44 px-4 py-3 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-pink-500 resize-none"
+              placeholder={
+                quizStudyMode
+                  ? 'Study Mode: question ya topic likho/paste karo — same-type clickable quiz milega...'
+                  : `Message ${identity.assistantName}, paste a Photo, or attach a PDF...`
+              }
+              className="w-full min-h-[44px] max-h-40 px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-sm leading-relaxed text-slate-900 dark:text-white focus:outline-none focus:border-pink-500 resize-none overflow-y-auto"
             />
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => photoInputRef.current?.click()}
                 aria-label="Upload Photo"
-                className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-white/10 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-pink-500/50 hover:bg-pink-500/10 shrink-0"
+                className="min-h-[44px] px-2.5 sm:px-3 rounded-xl border border-slate-200 dark:border-white/10 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-pink-500/50 hover:bg-pink-500/10 shrink-0"
               >
                 <ImagePlus className="w-4 h-4 text-pink-500" />
                 <span className="hidden sm:inline">Photo</span>
@@ -2006,7 +2217,7 @@ export const AssistantView: React.FC = () => {
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
                 aria-label="Take Photo with Camera"
-                className="min-h-[44px] px-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 shrink-0"
+                className="min-h-[44px] px-2.5 sm:px-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 shrink-0"
               >
                 <Camera className="w-4 h-4 text-emerald-500" />
                 <span className="hidden sm:inline">Camera</span>
@@ -2016,7 +2227,7 @@ export const AssistantView: React.FC = () => {
                 type="button"
                 onClick={() => pdfInputRef.current?.click()}
                 aria-label="Upload PDF"
-                className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-white/10 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-purple-500/50 hover:bg-purple-500/10 shrink-0"
+                className="min-h-[44px] px-2.5 sm:px-3 rounded-xl border border-slate-200 dark:border-white/10 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-purple-500/50 hover:bg-purple-500/10 shrink-0"
               >
                 <FileText className="w-4 h-4 text-purple-500" />
                 <span className="hidden sm:inline">PDF</span>
