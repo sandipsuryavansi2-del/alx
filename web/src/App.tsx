@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Code2,
   FileText,
+  GraduationCap,
   MessageSquare,
   Mic,
   Moon,
@@ -15,15 +16,22 @@ import { SpecialVoiceView } from './components/SpecialVoiceView';
 import { FeaturesHubView } from './components/FeaturesHubView';
 import { PdfMakerView } from './components/PdfMakerView';
 import { SettingsView } from './components/SettingsView';
+import { MockTestView } from './components/MockTestView';
 import { FloatingPetOverlay } from './components/FloatingPetOverlay';
 import { resolveAppLogoUrl } from './utils/appLogos';
 
-const NAV_ITEMS: Array<{ id: MainTab; label: string; icon: React.ReactNode }> = [
-  { id: 'assistant', label: 'AI Assistant', icon: <MessageSquare className="w-5 h-5" /> },
-  { id: 'voice', label: 'Voice AI', icon: <Mic className="w-5 h-5" /> },
-  { id: 'features', label: 'Auto Developer', icon: <Code2 className="w-5 h-5" /> },
-  { id: 'pdf', label: 'PDF Maker', icon: <FileText className="w-5 h-5" /> },
-  { id: 'settings', label: 'Settings', icon: <Settings className="w-5 h-5" /> },
+const NAV_ITEMS: Array<{
+  id: MainTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ReactNode;
+}> = [
+  { id: 'assistant', label: 'AI Assistant', shortLabel: 'AI Chat', icon: <MessageSquare className="w-5 h-5" /> },
+  { id: 'voice', label: 'Voice AI', shortLabel: 'Voice', icon: <Mic className="w-5 h-5" /> },
+  { id: 'test', label: 'Free Test', shortLabel: 'Free Test', icon: <GraduationCap className="w-5 h-5" /> },
+  { id: 'features', label: 'Auto Developer', shortLabel: 'Auto Dev', icon: <Code2 className="w-5 h-5" /> },
+  { id: 'pdf', label: 'PDF Maker', shortLabel: 'PDF', icon: <FileText className="w-5 h-5" /> },
+  { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: <Settings className="w-5 h-5" /> },
 ];
 
 const AruuShell: React.FC = () => {
@@ -161,6 +169,7 @@ const AruuShell: React.FC = () => {
         <main className="flex-1 min-h-0 min-w-0 w-full overflow-hidden pb-14 md:pb-0">
           {activeTab === 'assistant' && <AssistantView />}
           {activeTab === 'voice' && <SpecialVoiceView />}
+          {activeTab === 'test' && <MockTestView />}
           {activeTab === 'features' && <FeaturesHubView />}
           {activeTab === 'pdf' && <PdfMakerView />}
           {activeTab === 'settings' && <SettingsView />}
@@ -169,7 +178,7 @@ const AruuShell: React.FC = () => {
         {/* Mobile Bottom Navigation */}
         <nav
           aria-label="Mobile bottom navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 grid grid-cols-5 items-center border-t border-slate-200 dark:border-white/10 bg-white/90 dark:bg-[#090912]/90 backdrop-blur-xl"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 grid grid-cols-6 items-center border-t border-slate-200 dark:border-white/10 bg-white/90 dark:bg-[#090912]/90 backdrop-blur-xl"
         >
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
@@ -184,7 +193,9 @@ const AruuShell: React.FC = () => {
                 style={active ? { color: theme.primaryColor } : undefined}
               >
                 {item.icon}
-                <span className="text-[10px] mt-1 whitespace-nowrap">{item.label}</span>
+                <span className="text-[9px] mt-0.5 whitespace-nowrap leading-none">
+                  {item.shortLabel}
+                </span>
               </button>
             );
           })}

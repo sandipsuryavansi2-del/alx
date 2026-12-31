@@ -1,6 +1,6 @@
 import type { Quiz } from '../utils/quiz';
 
-export type MainTab = 'assistant' | 'voice' | 'features' | 'pdf' | 'settings';
+export type MainTab = 'assistant' | 'voice' | 'test' | 'features' | 'pdf' | 'settings';
 
 export type FeatureModule =
   | 'autodev'

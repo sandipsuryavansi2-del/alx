@@ -10,6 +10,8 @@ export interface QuizQuestion {
   correct: string;
   solution: string;
   shortcut?: string;
+  /** Optional sub-topic tag (used by Mock Tests for topic-wise analysis). */
+  topic?: string;
 }
 
 export interface Quiz {
@@ -352,6 +354,7 @@ function tryParseQuizJson(raw: string): Quiz | null {
     ]);
     const shortcut =
       pickString(qo, ['shortcut', 'short_trick', 'shortTrick', 'trick', 'tip']) || undefined;
+    const topic = pickString(qo, ['topic', 'subTopic', 'sub_topic', 'chapter']) || undefined;
 
     questions.push({
       number: questions.length + 1,
@@ -360,6 +363,7 @@ function tryParseQuizJson(raw: string): Quiz | null {
       correct,
       solution,
       shortcut,
+      ...(topic ? { topic } : {}),
     });
   }
 
