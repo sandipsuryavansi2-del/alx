@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -90,6 +90,39 @@ export const VoiceAssistantEngine: React.FC<VoiceAssistantEngineProps> = ({
   const speakingRef = useRef(false);
   const busyRef = useRef(false);
   const listeningRef = useRef(false);
+  const speakWatchdogRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  const clearSpeakWatchdog = () => {
+    if (speakWatchdogRef.current !== null) {
+      window.clearTimeout(speakWatchdogRef.current);
+      speakWatchdogRef.current = null;
+    }
+  };
+
+  // Leaving the Voice tab must release the mic, timers and any playing reply.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      manualStopRef.current = true;
+      if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+      if (speakWatchdogRef.current !== null) window.clearTimeout(speakWatchdogRef.current);
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        /* ignore */
+      }
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        /* ignore */
+      }
+      setOrbListening(false);
+      setOrbSpeaking(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const scheduleListenRestart = (delay = 600) => {
     if (!continuousRef.current || manualStopRef.current) return;
@@ -123,17 +156,27 @@ export const VoiceAssistantEngine: React.FC<VoiceAssistantEngineProps> = ({
     }
   };
 
+  const finishSpeaking = (restartDelay = 450) => {
+    clearSpeakWatchdog();
+    speakingRef.current = false;
+    if (mountedRef.current) setOrbSpeaking(false);
+    scheduleListenRestart(restartDelay);
+  };
+
   const speakReply = (text: string) => {
     if (!autoSpeak || !('speechSynthesis' in window) || !text.trim()) return;
     // Clear any stuck state from previous utterances before speaking.
+    clearSpeakWatchdog();
     try {
       window.speechSynthesis.cancel();
     } catch {
       /* ignore */
     }
     speakingRef.current = true;
-    const utter = new SpeechSynthesisUtterance(text);
-    const hasDevanagari = /[\u0900-\u097F]/.test(text);
+    setOrbSpeaking(true);
+    const spokenText = text.length > 700 ? `${text.slice(0, 690)}...` : text;
+    const utter = new SpeechSynthesisUtterance(spokenText);
+    const hasDevanagari = /[\u0900-\u097F]/.test(spokenText);
 
     if (voicePersona === 'hi-female') {
       utter.lang = 'hi-IN';
@@ -152,29 +195,44 @@ export const VoiceAssistantEngine: React.FC<VoiceAssistantEngineProps> = ({
       utter.pitch = 1.0;
     }
 
+    const armWatchdog = () => {
+      clearSpeakWatchdog();
+      // Real speech duration estimate + buffer. If Android TTS never fires
+      // onend (some engines), recover so the mic loop never stays frozen.
+      const budget = Math.min(90000, Math.max(9000, spokenText.length * 230 + 6000));
+      speakWatchdogRef.current = window.setTimeout(() => {
+        speakWatchdogRef.current = null;
+        if (!speakingRef.current) return;
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          /* ignore */
+        }
+        finishSpeaking(600);
+      }, budget);
+    };
     utter.onstart = () => {
       speakingRef.current = true;
       setOrbSpeaking(true);
+      armWatchdog();
     };
     utter.onend = () => {
-      speakingRef.current = false;
-      setOrbSpeaking(false);
-      scheduleListenRestart(450);
+      if (!speakingRef.current) return;
+      finishSpeaking(450);
     };
     utter.onerror = () => {
-      speakingRef.current = false;
-      setOrbSpeaking(false);
+      if (!speakingRef.current) return;
       // Android TTS may report an error even when audio played; keep the loop alive.
-      scheduleListenRestart(900);
+      finishSpeaking(900);
     };
+    armWatchdog();
     // Some WebView engines need a tiny delay after cancel before speak().
     window.setTimeout(() => {
+      if (!speakingRef.current) return;
       try {
         window.speechSynthesis.speak(utter);
       } catch {
-        speakingRef.current = false;
-        setOrbSpeaking(false);
-        scheduleListenRestart(900);
+        if (speakingRef.current) finishSpeaking(900);
       }
     }, 120);
   };
@@ -236,23 +294,31 @@ export const VoiceAssistantEngine: React.FC<VoiceAssistantEngineProps> = ({
     setHistory((h) => [...h, { role: 'You', text: cmd }]);
     setStatusLabel(`Processing "${cmd}"...`);
 
+    const intentAbort = new AbortController();
+    const intentTimer = window.setTimeout(() => intentAbort.abort(), 25000);
     try {
       const intentResp = await fetch('/api/ai/voice-intent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: intentAbort.signal,
         body: JSON.stringify({
           command: `[Mode: ${mode}] ${cmd}`,
           assistantName: identity.assistantName,
+          model: 'gemini-3.5-flash-lite',
+          generationConfig: { thinking_level: 'minimal', max_output_tokens: 640 },
         }),
       });
       const intent = await intentResp.json();
       if (!intentResp.ok) throw new Error(intent.error || 'Could not process command');
 
-      const spoken = intent.spokenReply || 'Done!';
-      const displayReply = intent.answerText || spoken;
+      const spoken = String(intent.spokenReply || 'Done!').trim();
+      const chatAnswer = intent.action === 'chat_answer';
+      const displayReply =
+        chatAnswer && intent.answerText ? String(intent.answerText).trim() : spoken;
       setHistory((h) => [...h, { role: identity.assistantName, text: displayReply }]);
       speakReply(displayReply);
-      saveVoiceAudioClip(displayReply);
+      // Save a real WAV clip only when live speech is muted (avoids TTS engine contention).
+      if (!autoSpeak) void saveVoiceAudioClip(displayReply);
 
       if (intent.action === 'create_website' || intent.action === 'create_game') {
         setStatusLabel(
@@ -337,6 +403,8 @@ export const VoiceAssistantEngine: React.FC<VoiceAssistantEngineProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             stream: false,
+            model: 'gemini-3.5-flash-lite',
+            generationConfig: { thinking_level: 'minimal', max_output_tokens: 1600 },
             messages: [
               {
                 role: 'user',
@@ -381,6 +449,8 @@ export const VoiceAssistantEngine: React.FC<VoiceAssistantEngineProps> = ({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               stream: false,
+              model: 'gemini-3.5-flash-lite',
+              generationConfig: { thinking_level: 'minimal', max_output_tokens: 320 },
               messages: [
                 {
                   role: 'user',
@@ -414,13 +484,21 @@ export const VoiceAssistantEngine: React.FC<VoiceAssistantEngineProps> = ({
       }
       setCommandInput('');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Voice command failed');
+      const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+      setErrorMsg(
+        isTimeout
+          ? 'Voice request timed out. Check internet / Gemini API key and try again.'
+          : err instanceof Error
+            ? err.message
+            : 'Voice command failed'
+      );
       setStatusLabel('Try speaking or typing again.');
     } finally {
+      window.clearTimeout(intentTimer);
       setBusy(false);
       busyRef.current = false;
-      scheduleListenRestart(700);
       setOrbThinking(false);
+      scheduleListenRestart(700);
     }
   };
 
@@ -481,12 +559,26 @@ export const VoiceAssistantEngine: React.FC<VoiceAssistantEngineProps> = ({
       setListening(false);
       setOrbListening(false);
       const code = e?.error || '';
-      if (/not-allowed|service-not-allowed|audio-capture/.test(code)) {
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
         manualStopRef.current = true;
         setErrorMsg('Microphone permission denied. Android settings me mic allow karo.');
         return;
       }
-      scheduleListenRestart(1200);
+      if (code === 'busy') {
+        // Recognizer was still busy releasing the mic — retry shortly.
+        scheduleListenRestart(900);
+        return;
+      }
+      if (code === 'no-speech' || code === 'aborted') {
+        scheduleListenRestart(350);
+        return;
+      }
+      if (code === 'network') {
+        setStatusLabel('Speech service se connect nahi ho paya — dobara try karo.');
+        scheduleListenRestart(1400);
+        return;
+      }
+      scheduleListenRestart(1100);
     };
     rec.onend = () => {
       listeningRef.current = false;

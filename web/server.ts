@@ -67,10 +67,11 @@ async function createInteractionWithFallback(
     system_instruction?: string;
     tools?: Array<Record<string, unknown>>;
     response_format?: Record<string, unknown>;
+    generation_config?: Record<string, unknown>;
     store?: boolean;
   }
 ) {
-  const payload = {
+  const payload: Record<string, unknown> = {
     model: params.model,
     input: params.input as never,
     system_instruction: params.system_instruction,
@@ -78,14 +79,21 @@ async function createInteractionWithFallback(
     response_format: params.response_format as never,
     store: params.store ?? false,
   };
+  if (params.generation_config && Object.keys(params.generation_config).length > 0) {
+    payload.generation_config = params.generation_config;
+  }
   try {
-    return await ai.interactions.create(payload);
+    return await ai.interactions.create(payload as never);
   } catch (err) {
     if (isRateLimitError(err) && params.model !== 'gemini-3.5-flash-lite') {
-      return await ai.interactions.create({
-        ...payload,
-        model: 'gemini-3.5-flash-lite',
-      });
+      const fallbackPayload: Record<string, unknown> = { ...payload, model: 'gemini-3.5-flash-lite' };
+      if (fallbackPayload.generation_config) {
+        fallbackPayload.generation_config = {
+          ...(fallbackPayload.generation_config as Record<string, unknown>),
+          thinking_level: 'minimal',
+        };
+      }
+      return await ai.interactions.create(fallbackPayload as never);
     }
     throw err;
   }
@@ -98,31 +106,79 @@ async function createStreamInteractionWithFallback(
     input: unknown;
     system_instruction?: string;
     tools?: Array<Record<string, unknown>>;
+    response_format?: Record<string, unknown>;
+    generation_config?: Record<string, unknown>;
     store?: boolean;
   }
-) {
+): Promise<AsyncIterable<Record<string, any>>> {
+  const payload: Record<string, unknown> = {
+    model: params.model,
+    input: params.input as never,
+    system_instruction: params.system_instruction,
+    tools: params.tools as never,
+    stream: true,
+    store: params.store ?? false,
+  };
+  if (params.response_format) payload.response_format = params.response_format;
+  if (params.generation_config && Object.keys(params.generation_config).length > 0) {
+    payload.generation_config = params.generation_config;
+  }
   try {
-    return await ai.interactions.create({
-      model: params.model,
-      input: params.input as never,
-      system_instruction: params.system_instruction,
-      tools: params.tools as never,
-      stream: true,
-      store: params.store ?? false,
-    });
+    return (await ai.interactions.create(payload as never)) as unknown as AsyncIterable<Record<string, any>>;
   } catch (err) {
     if (isRateLimitError(err) && params.model !== 'gemini-3.5-flash-lite') {
-      return await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        input: params.input as never,
-        system_instruction: params.system_instruction,
-        tools: params.tools as never,
-        stream: true,
-        store: params.store ?? false,
-      });
+      const fallbackPayload: Record<string, unknown> = { ...payload, model: 'gemini-3.5-flash-lite' };
+      if (fallbackPayload.generation_config) {
+        fallbackPayload.generation_config = {
+          ...(fallbackPayload.generation_config as Record<string, unknown>),
+          thinking_level: 'minimal',
+        };
+      }
+      return (await ai.interactions.create(fallbackPayload as never)) as unknown as AsyncIterable<Record<string, any>>;
     }
     throw err;
   }
+}
+
+/** Only allow safe generation options from clients (thinking speed / output size). */
+function sanitizeGenerationConfig(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const thinking = src.thinking_level ?? src.thinkingLevel;
+  if (typeof thinking === 'string' && ['minimal', 'low', 'medium', 'high'].includes(thinking)) {
+    out.thinking_level = thinking;
+  }
+  const maxTokens = src.max_output_tokens ?? src.maxOutputTokens;
+  if (typeof maxTokens === 'number' && isFinite(maxTokens) && maxTokens > 0) {
+    out.max_output_tokens = Math.min(32768, Math.floor(maxTokens));
+  }
+  const temperature = src.temperature;
+  if (typeof temperature === 'number' && isFinite(temperature) && temperature >= 0 && temperature <= 2) {
+    out.temperature = temperature;
+  }
+  const topP = src.top_p ?? src.topP;
+  if (typeof topP === 'number' && isFinite(topP) && topP > 0 && topP <= 1) {
+    out.top_p = topP;
+  }
+  if (src.speech_config && typeof src.speech_config === 'object') {
+    out.speech_config = src.speech_config;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Only allow JSON-schema / text structured output formats from clients. */
+function sanitizeResponseFormat(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const type = typeof src.type === 'string' ? src.type : 'text';
+  if (!['text', 'audio'].includes(type)) return undefined;
+  const out: Record<string, unknown> = { type };
+  const mime = src.mime_type ?? src.mimeType;
+  if (typeof mime === 'string' && mime.length > 0) out.mime_type = mime;
+  const schema = src.schema;
+  if (schema && typeof schema === 'object') out.schema = schema;
+  return out;
 }
 
 function extractJsonObject(raw: string | undefined): Record<string, unknown> {
@@ -210,6 +266,12 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
       attachments = [],
       stream = true,
     } = req.body ?? {};
+    const generationConfig = sanitizeGenerationConfig(
+      req.body?.generationConfig ?? req.body?.generation_config
+    );
+    const responseFormat = sanitizeResponseFormat(
+      req.body?.responseFormat ?? req.body?.response_format
+    );
 
     const ai = getAiClient();
     const safeModel =
@@ -258,6 +320,8 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
         input: inputSteps as never,
         system_instruction: systemInstruction || undefined,
         tools,
+        response_format: responseFormat,
+        generation_config: generationConfig,
         store: false,
       });
 
@@ -289,16 +353,22 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
       input: inputSteps as never,
       system_instruction: systemInstruction || undefined,
       tools,
+      response_format: responseFormat,
+      generation_config: generationConfig,
       store: false,
     });
 
     const sources: Array<{ url: string; title?: string }> = [];
+    let emittedText = '';
+    let completedInteraction: Record<string, any> | null = null;
 
     for await (const event of streamResp) {
       if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+        emittedText += event.delta.text;
         res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
-      } else if (event.event_type === 'interaction.completed' && event.interaction?.steps) {
-        for (const step of event.interaction.steps) {
+      } else if (event.event_type === 'interaction.completed' && event.interaction) {
+        completedInteraction = event.interaction as unknown as Record<string, any>;
+        for (const step of event.interaction.steps ?? []) {
           if (step.type === 'model_output') {
             for (const block of step.content ?? []) {
               if (block.type === 'text') {
@@ -314,6 +384,16 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
       }
     }
 
+    // Some structured-output streams deliver the full text only in the completed
+    // interaction (no text deltas) — forward it so clients never get an empty reply.
+    if (!emittedText && completedInteraction) {
+      const finalText = extractInteractionText(completedInteraction);
+      if (finalText) {
+        emittedText = finalText;
+        res.write(`data: ${JSON.stringify({ type: 'delta', text: finalText })}\n\n`);
+      }
+    }
+
     res.write(`data: ${JSON.stringify({ type: 'done', sources })}\n\n`);
     res.end();
   } catch (err) {
@@ -326,6 +406,40 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
     }
   }
 });
+
+/** Mirrors GeminiApi.outputTextOf: full text from output_text or last model step. */
+function extractInteractionText(interaction: Record<string, any>): string {
+  if (typeof interaction.output_text === 'string' && interaction.output_text) {
+    return interaction.output_text;
+  }
+  const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
+  const parts: string[] = [];
+  let collecting = false;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (!step) continue;
+    if (step.type === 'user_input') break;
+    if (step.type === 'thought') continue;
+    if (step.type !== 'model_output') {
+      if (collecting) break;
+      continue;
+    }
+    const content = Array.isArray(step.content) ? step.content : [];
+    let stop = false;
+    for (let j = content.length - 1; j >= 0; j--) {
+      const item = content[j];
+      if (item?.type === 'text') {
+        collecting = true;
+        parts.push(String(item.text ?? ''));
+      } else if (collecting) {
+        stop = true;
+        break;
+      }
+    }
+    if (stop) break;
+  }
+  return parts.reverse().join('');
+}
 
 function resolveSafeGeminiModel(model?: unknown): 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' {
   return model === 'gemini-3.5-flash-lite' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
@@ -731,16 +845,21 @@ app.post('/api/ai/analyze-url', async (req: Request, res: Response) => {
 // 6b. Voice Orb Action Router (Hindi / Hinglish / English natural-language command execution)
 app.post('/api/ai/voice-intent', async (req: Request, res: Response) => {
   try {
-    const { command, assistantName = 'ARUU', model = 'gemini-4-hydrogen' } = req.body ?? {};
+    const { command, assistantName = 'ARUU', model = 'gemini-3.5-flash-lite' } = req.body ?? {};
     if (!command || typeof command !== 'string') {
       res.status(400).json({ error: 'Voice command is required.' });
       return;
     }
 
     const ai = getAiClient();
+    const safeModel = resolveSafeGeminiModel(model);
     const interaction = await createInteractionWithFallback(ai, {
-      model: resolveSafeGeminiModel(model),
-      system_instruction: `You are ${assistantName}, a voice-controlled AI action router supporting Hindi, Hinglish, and English.
+      model: safeModel,
+      generation_config: {
+        thinking_level: safeModel === 'gemini-3.5-flash-lite' ? 'minimal' : 'low',
+        max_output_tokens: 640,
+      },
+      system_instruction: `You are ${assistantName}, a fast voice-controlled AI action router supporting Hindi, Hinglish, and English. Reply in the SAME language as the user.
 Classify the user's spoken/typed command into ONE action:
 - "create_website": user asks to build/make a website, landing page, or web app.
 - "create_game": user asks to make a small game (e.g., racing, snake, shooter, quiz).
@@ -750,7 +869,10 @@ Classify the user's spoken/typed command into ONE action:
 - "phone_control": user asks to open a mobile app (YouTube, WhatsApp, Camera, Gallery, Settings, Wi-Fi, Bluetooth), toggle flashlight, set volume/brightness, set alarm/reminder, navigate Home/Back/Recents, or scroll/tap.
 - "chat_answer": general question, conversation, or explanation.
 
-Provide a short, friendly spokenReply in the user's language (Hinglish/Hindi/English), plus clean parameters for the chosen action.`,
+IMPORTANT for voice speed:
+- For "chat_answer": answer the user's question DIRECTLY inside spokenReply in 1-3 short sentences (max 45 words), same language as the user. Put the same short answer in answerText. Never say you will answer later or tell them to open another app.
+- For all other actions: spokenReply is one short confirmation sentence (max 20 words) saying what you are doing/opening now.
+- Fill only the parameters needed for the chosen action.`,
       input: command,
       store: false,
       response_format: {

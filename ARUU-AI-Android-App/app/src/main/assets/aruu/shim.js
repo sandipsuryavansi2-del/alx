@@ -539,8 +539,10 @@
         }
       },
       cancel: function () {
-        var id = state.currentId;
-        var utter = id ? state.utterances.get(id) : null;
+        var pending = [];
+        state.utterances.forEach(function (u) {
+          pending.push(u);
+        });
         try {
           NATIVE.ttsStop();
         } catch (e) {
@@ -550,13 +552,14 @@
         state.currentId = null;
         synth.speaking = false;
         synth.paused = false;
-        if (utter) {
+        // Notify every queued utterance so awaiting callers never hang.
+        pending.forEach(function (utter) {
           try {
             fire(utter, 'end', { type: 'end', utterance: utter, charIndex: 0, elapsedTime: 0 });
           } catch (e) {
             /* ignore */
           }
-        }
+        });
       },
       pause: function () {
         if (!synth.speaking || synth.paused) return;
@@ -599,29 +602,34 @@
       removeEventListener: function () {},
     };
 
+    function nextActiveId() {
+      var next = null;
+      state.utterances.forEach(function (_u, key) {
+        if (next === null) next = key;
+      });
+      return next;
+    }
+
     window.__aruuTtsEvent = function (id, type) {
       var utter = state.utterances.get(id);
       if (!utter) return;
       var event = { type: type, utterance: utter, charIndex: 0, elapsedTime: 0 };
       if (type === 'start') {
-        if (state.currentId === id) {
-          synth.speaking = true;
-          synth.paused = false;
-        }
+        state.currentId = id;
+        synth.speaking = true;
+        synth.paused = false;
         fire(utter, 'start', event);
       } else if (type === 'end') {
-        if (state.currentId === id) {
-          synth.speaking = false;
-          synth.paused = false;
-        }
         state.utterances.delete(id);
+        if (state.currentId === id) state.currentId = nextActiveId();
+        synth.speaking = state.utterances.size > 0;
+        if (!synth.speaking) synth.paused = false;
         fire(utter, 'end', event);
       } else if (type === 'error') {
-        if (state.currentId === id) {
-          synth.speaking = false;
-          synth.paused = false;
-        }
         state.utterances.delete(id);
+        if (state.currentId === id) state.currentId = nextActiveId();
+        synth.speaking = state.utterances.size > 0;
+        if (!synth.speaking) synth.paused = false;
         fire(utter, 'error', { type: 'error', utterance: utter, error: 'synthesis-failed' });
       }
     };

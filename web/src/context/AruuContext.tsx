@@ -15,6 +15,7 @@ import type {
   VoiceAudioItem,
 } from '../types/aruu';
 import { resolveAppLogoUrl } from '../utils/appLogos';
+import { seedBuiltinSkills } from '../utils/skillsStore';
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
@@ -427,6 +428,9 @@ interface AruuCoreValue {
   setProviders: React.Dispatch<React.SetStateAction<AiProviderConfig[]>>;
   activeProviderId: string;
   setActiveProviderId: (id: string) => void;
+  /** Study Mode: every AI Chat message becomes a clickable quiz (toggle in Settings). */
+  studyMode: boolean;
+  setStudyMode: React.Dispatch<React.SetStateAction<boolean>>;
   audioHistory: VoiceAudioItem[];
   setAudioHistory: React.Dispatch<React.SetStateAction<VoiceAudioItem[]>>;
   orbSpeaking: boolean;
@@ -479,6 +483,13 @@ export function AruuProvider({ children }: { children: React.ReactNode }) {
   const [activeProviderId, setActiveProviderId] = useState<string>(
     () => localStorage.getItem('aruu_active_provider_v1') || 'builtin-gemini'
   );
+  const [studyMode, setStudyMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('aruu_study_mode_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [sessions, setSessions] = useState<ChatSession[]>(() => {
     const saved = readStorageArray<ChatSession>('aruu_sessions_v1', []);
     if (saved.length > 0) return saved;
@@ -625,6 +636,14 @@ export function AruuProvider({ children }: { children: React.ReactNode }) {
     safeSetItem('aruu_active_provider_v1', activeProviderId);
   }, [activeProviderId]);
 
+  useEffect(() => {
+    safeSetItem('aruu_study_mode_v1', studyMode ? '1' : '0');
+  }, [studyMode]);
+
+  useEffect(() => {
+    seedBuiltinSkills();
+  }, []);
+
   // Debounced: while an AI answer streams token-by-token, don't stringify/write the whole
   // chat history on every chunk (that caused jank + freezes on large chats).
   useEffect(() => {
@@ -682,6 +701,8 @@ export function AruuProvider({ children }: { children: React.ReactNode }) {
       setProviders,
       activeProviderId,
       setActiveProviderId,
+      studyMode,
+      setStudyMode,
       audioHistory,
       setAudioHistory,
       orbSpeaking,
@@ -706,6 +727,7 @@ export function AruuProvider({ children }: { children: React.ReactNode }) {
       pet,
       providers,
       activeProviderId,
+      studyMode,
       audioHistory,
       orbSpeaking,
       orbThinking,

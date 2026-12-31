@@ -1,5 +1,51 @@
 export type SkillScope = 'chat' | 'code';
 
+export const FAST_QUIZ_SKILL_ID = 'builtin-fast-quiz-master';
+const BUILTIN_SEED_KEY = 'aruu_builtin_skills_seeded_v1';
+
+export const FAST_QUIZ_SKILL_CONTENT = `---
+name: Fast Quiz Master
+description: Fast multi-exam MCQ generation — 4 options, verified answer key, concise solution and shortcut.
+---
+# Fast Quiz Master
+- Detect exam, subject, class level and language from the user message (Hindi, English, Hinglish or Marathi). Reply in the user's language.
+- Cover every quiz type: Maths, Reasoning, GK/GS, Science, English, Hindi, History, Geography, Polity, Economy, Computer, Current Affairs and mixed mock tests for SSC, Railway, Police, Banking, UPSC, CTET, NEET, JEE, Boards and state exams.
+- If an original question/photo/PDF is given, solve it first with 4 options A-D, then add similar-type questions. Otherwise generate requested count (default 10, max 12).
+- Every question: exactly options A, B, C, D; one verified correct key; 2-5 line solution; one-line shortcut for Maths/Reasoning when useful.
+- Keep output compact valid JSON; never add markdown or extra commentary.`;
+
+export function seedBuiltinSkills(): void {
+  try {
+    if (localStorage.getItem(BUILTIN_SEED_KEY) === '1') return;
+    const existing = loadSkills('chat');
+    if (!existing.some((s) => s.id === FAST_QUIZ_SKILL_ID)) {
+      const builtin: AgentSkill = {
+        id: FAST_QUIZ_SKILL_ID,
+        name: 'Fast Quiz Master (Built-in)',
+        content: FAST_QUIZ_SKILL_CONTENT,
+        enabled: true,
+        scope: 'chat',
+        createdAt: Date.now(),
+      };
+      saveSkills([...existing, builtin], 'chat');
+    }
+    localStorage.setItem(BUILTIN_SEED_KEY, '1');
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Compact quiz skill rules, only while the built-in skill is enabled. */
+export function getFastQuizSkillPrompt(): string {
+  try {
+    const skill = loadSkills('chat').find((s) => s.id === FAST_QUIZ_SKILL_ID);
+    if (!skill || !skill.enabled) return '';
+    return skill.content;
+  } catch {
+    return '';
+  }
+}
+
 export interface AgentSkill {
   id: string;
   name: string;

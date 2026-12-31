@@ -22,26 +22,102 @@ export interface Quiz {
   questions: QuizQuestion[];
 }
 
-export const QUIZ_GENERATOR_INSTRUCTION = `You are an Advanced AI Quiz Master. Return ONLY one valid JSON object (no markdown, no code fences, no extra text) in this exact schema:
-{"exam":"...","subject":"...","topic":"...","count":N,"difficulty":"Easy|Medium|Hard|Exam Level","note":"optional short note","questions":[{"number":1,"question":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","solution":"...","shortcut":"..."}]}
+export const QUIZ_GENERATOR_INSTRUCTION = `You are an Advanced AI Quiz Master. Return ONLY one valid JSON object matching the schema (no markdown, no extra text).
 Rules:
-- Support all Indian competitive exams (SSC, Railway, Police, Banking, UPSC, CTET, etc.) and all subjects.
-- Understand Hindi, English, Hinglish and Marathi commands (e.g., "SSC GD Maths ke 20 questions banao").
-- Use earlier conversation messages only as context for follow-ups like "next batch", "aur questions do", "same type" or "isme se aur banao". If the latest user message introduces a new question/topic, follow the latest message.
-- If the user provides/pastes a specific question (text, photo or PDF): first include that ORIGINAL question solved with 4 options A-D and correct answer, then generate 7 NEW similar-type questions (same concept, pattern and difficulty). Total 8 unless the user asks for a specific count.
-- If the user gives a topic/exam request: generate the requested number of questions. If no count is given, generate 10. Never generate more than 12 questions in one response. If the user asks for more than 12, generate the best 12 now and put a short note in "note" like "Batch 1 — aur questions ke liye 'next batch' likho".
-- Every question MUST have exactly 4 options A, B, C, D and exactly one correct option in "correct" ("A", "B", "C" or "D"). Double-check every answer key carefully before replying.
-- solution: concise, accurate step-by-step solution (2-5 lines) in the user's language (for Maths: given, formula, calculation, final answer).
-- shortcut: one-line fast trick/shortcut for Maths and Reasoning (empty string if not applicable).
-- Never claim these are actual previous-year questions. Avoid duplicate questions.
-- Use valid JSON only: escape newlines as \\n and quotes as \\", no trailing commas.`;
+- Support ALL Indian competitive exams (SSC, Railway, Police, Banking, UPSC, CTET, NEET, JEE, Board classes 6-12, state exams) and ALL subjects (Maths, Reasoning, GK/GS, English, Hindi, Science, History, Geography, Polity, Economy, Computer, Current Affairs, etc.). Understand Hindi, English, Hinglish and Marathi.
+- Use earlier messages only for follow-ups like "next batch", "aur questions do", "same type". If the latest message gives a new question/topic, follow the latest message.
+- If the user provides/pastes a specific question (text, photo or PDF): first include that ORIGINAL question solved with 4 options A-D and its correct answer, then add 7 NEW similar-type questions (same concept, pattern, difficulty). Total 8 unless a specific count is asked.
+- If a topic/exam is given: generate the requested count. If no count is given, use 10. Never exceed 12 questions; for more, generate 12 and put a short batch note in "note" ("Batch 1 — aur questions ke liye 'next batch' likho").
+- Every question MUST have exactly 4 options A, B, C, D and exactly one correct option ("A"/"B"/"C"/"D"). Verify the answer key before replying.
+- solution: concise accurate steps (2-5 lines) in user's language. shortcut: one-line trick for Maths/Reasoning (empty string if none).
+- No duplicate questions, no fake "previous year" claims. Valid JSON only; escape newlines and quotes.`;
+
+export const QUIZ_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    exam: { type: 'string' },
+    subject: { type: 'string' },
+    topic: { type: 'string' },
+    count: { type: 'integer' },
+    difficulty: { type: 'string' },
+    note: { type: 'string' },
+    questions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          number: { type: 'integer' },
+          question: { type: 'string' },
+          options: {
+            type: 'object',
+            properties: {
+              A: { type: 'string' },
+              B: { type: 'string' },
+              C: { type: 'string' },
+              D: { type: 'string' },
+            },
+            required: ['A', 'B', 'C', 'D'],
+          },
+          correct: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+          solution: { type: 'string' },
+          shortcut: { type: 'string' },
+        },
+        required: ['number', 'question', 'options', 'correct', 'solution', 'shortcut'],
+      },
+    },
+  },
+  required: ['exam', 'subject', 'topic', 'count', 'difficulty', 'questions'],
+};
+
+const QUIZ_COUNT_WORDS: Record<string, number> = {
+  ek: 1, one: 1, do: 2, two: 2, teen: 3, three: 3, char: 4, chaar: 4, four: 4,
+  panch: 5, paanch: 5, five: 5, chhe: 6, che: 6, chhah: 6, six: 6, saat: 7, seven: 7,
+  aath: 8, eight: 8, nau: 9, nine: 9, das: 10, ten: 10, gyarah: 11, eleven: 11,
+  barah: 12, twelve: 12,
+};
+
+/** Expected number of questions for the progress meter (model max = 12). */
+export function estimateQuizQuestionCount(text: string, hasAttachments = false): number {
+  const t = (text || '').trim();
+  if (!t) return hasAttachments ? 8 : 10;
+  const digitMatch =
+    t.match(/\b(\d{1,3})\s*(?:questions?|qs|mcqs?|sawal|sawaal|prashn|प्रश्न|सवाल)\b/i) ||
+    t.match(/(?:questions?|qs|mcqs?|sawal|sawaal|प्रश्न|सवाल)\s*[:\-]?\s*(\d{1,3})\b/i);
+  if (digitMatch) return Math.max(1, Math.min(12, parseInt(digitMatch[1], 10)));
+  const wordMatch = t.match(
+    /\b(ek|one|do|two|teen|three|char|chaar|four|panch|paanch|five|chhe|che|chhah|six|saat|seven|aath|eight|nau|nine|das|ten|gyarah|eleven|barah|twelve)\b\s*(?:questions?|qs|mcqs?|sawal|sawaal|prashn|प्रश्न|सवाल)\b/i
+  );
+  if (wordMatch) return QUIZ_COUNT_WORDS[wordMatch[1].toLowerCase()] || 10;
+  if (hasAttachments) return 8;
+  const hasPastedMcq =
+    /(^|\n)\s*Q\.?\s*\d+\s*[\.\):।]/i.test(t) ||
+    (/\(?[aA][\)\.]\s+\S/.test(t) && /\(?[dD][\)\.]\s+\S/.test(t));
+  if (hasPastedMcq) return 8;
+  return 10;
+}
+
+/** Counts complete/partial question objects in streamed JSON for live progress. */
+export function countQuizQuestionsInPartial(raw: string): number {
+  if (!raw) return 0;
+  const matches = raw.match(/"question"\s*:/g);
+  return matches ? matches.length : 0;
+}
+
+export function extractQuizCountField(raw: string): number | null {
+  if (!raw) return null;
+  const m = raw.match(/"count"\s*:\s*(\d{1,3})/);
+  if (!m) return null;
+  const n = parseInt(m[1], 10);
+  return n >= 1 && n <= 12 ? n : null;
+}
 
 export function looksLikeQuizRequest(text: string): boolean {
   const t = (text || '').trim();
   if (!t) return false;
 
   // Explicit quiz / study commands (English + Hinglish + Hindi).
-  if (/\b(quiz|mcq|mock\s*test|question\s*paper|study\s*mode|qezi)\b/i.test(t)) return true;
+  if (/\b(quiz|mcq|mock\s*test|question\s*(?:paper|bank)|study\s*mode|qezi)\b/i.test(t)) return true;
+  if (/\b(practice\s*(?:set|paper|test)|sample\s*paper|test\s*paper|exam\s*paper|worksheet)\b/i.test(t)) return true;
   if (
     /\b(questions?|qs)\b.{0,35}\b(banao|bana\s*do|bana|generate|create|do|chahiye|ready)\b/i.test(t)
   ) {

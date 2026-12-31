@@ -171,12 +171,15 @@ export const VoiceStudioView: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           stream: false,
-          systemInstruction: `You are ${identity.assistantName}. ${modeInstructions[mode]}`,
+          model: 'gemini-3.5-flash-lite',
+          generationConfig: { thinking_level: 'minimal', max_output_tokens: 420 },
+          systemInstruction: `You are ${identity.assistantName}. ${modeInstructions[mode]} Reply in the user's language. Keep it short and natural for speaking aloud: max 3 sentences (about 45 words), no markdown, no bullet lists.`,
           messages: [{ role: 'user', content: userSpeech }],
         }),
       });
       const data = await resp.json();
-      const reply = data.text || 'Sorry, I could not process that.';
+      if (!resp.ok) throw new Error(data.error || 'Voice AI request failed.');
+      const reply = String(data.text || '').trim() || 'Sorry, I could not process that.';
       setTranscriptLog((prev) => [...prev, { role: identity.assistantName, text: reply }]);
       speakText(reply, true);
     } catch (err) {
@@ -203,7 +206,7 @@ export const VoiceStudioView: React.FC = () => {
       interimResults: boolean;
       onstart: () => void;
       onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-      onerror: () => void;
+      onerror: (e?: { error?: string }) => void;
       onend: () => void;
       start: () => void;
       stop: () => void;
@@ -220,9 +223,17 @@ export const VoiceStudioView: React.FC = () => {
         askVoiceAssistant(transcript.trim());
       }
     };
-    rec.onerror = () => {
+    rec.onerror = (e) => {
       setListening(false);
       setOrbListening(false);
+      const code = e?.error || '';
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        setErrorMsg('Microphone permission denied. Android settings me mic allow karo.');
+      } else if (code === 'busy') {
+        setErrorMsg('Mic busy hai — ek second baad dobara bolo.');
+      } else if (code === 'network') {
+        setErrorMsg('Speech service network issue — internet check karke dobara try karo.');
+      }
     };
     rec.onend = () => {
       setListening(false);

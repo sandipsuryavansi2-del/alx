@@ -47,6 +47,19 @@ class GeminiApi(private val apiKey: String) {
         return !handle.cancelled
     }
 
+    /** Keeps thinking level valid when switching between Lite and Hydrogen models. */
+    private fun payloadForModel(payload: JSONObject, model: String): JSONObject {
+        val copy = JSONObject(payload.toString()).put("model", model)
+        val gc = copy.optJSONObject("generation_config") ?: return copy
+        val thinking = gc.optString("thinking_level", "")
+        if (model == "gemini-4-hydrogen" && thinking == "minimal") {
+            gc.put("thinking_level", "low")
+        } else if (model == "gemini-3.5-flash-lite" && (thinking == "medium" || thinking == "high")) {
+            gc.put("thinking_level", "low")
+        }
+        return copy
+    }
+
     private fun executeJsonOnce(payload: JSONObject, handle: RequestHandle): JSONObject {
         val request = Request.Builder()
             .url("$base/interactions")
@@ -87,7 +100,7 @@ class GeminiApi(private val apiKey: String) {
         }
         var last: GeminiException? = null
         for ((modelIndex, model) in models.withIndex()) {
-            val modelPayload = JSONObject(payload.toString()).put("model", model)
+            val modelPayload = payloadForModel(payload, model)
             for (attempt in 1..2) {
                 try {
                     return executeJsonOnce(modelPayload, handle)
@@ -124,7 +137,7 @@ class GeminiApi(private val apiKey: String) {
         )
         var last: GeminiException? = null
         for ((modelIndex, model) in models.withIndex()) {
-            val modelPayload = JSONObject(streamPayload.toString()).put("model", model)
+            val modelPayload = payloadForModel(streamPayload, model)
             for (attempt in 1..2) {
                 var emitted = false
                 try {

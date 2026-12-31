@@ -48,6 +48,12 @@ class AiEndpoints(private val apiKeyProvider: () -> String) {
             val useWebSearch = json.optBoolean("useWebSearch", false)
             val attachments = json.optJSONArray("attachments") ?: JSONArray()
             val stream = json.optBoolean("stream", true)
+            val genConfig = sanitizeGenerationConfig(
+                json.optJSONObject("generationConfig") ?: json.optJSONObject("generation_config")
+            )
+            val respFormat = sanitizeResponseFormat(
+                json.optJSONObject("responseFormat") ?: json.optJSONObject("response_format")
+            )
 
             val api = GeminiApi(requireGeminiKey())
             val inputSteps = buildChatInput(messages, attachments)
@@ -59,6 +65,8 @@ class AiEndpoints(private val apiKeyProvider: () -> String) {
             if (useWebSearch) {
                 payload.put("tools", JSONArray().put(JSONObject().put("type", "google_search")))
             }
+            if (genConfig != null) payload.put("generation_config", genConfig)
+            if (respFormat != null) payload.put("response_format", respFormat)
 
             if (!stream) {
                 val interaction = api.createInteraction(payload, handle)
@@ -544,10 +552,10 @@ class AiEndpoints(private val apiKeyProvider: () -> String) {
                 return
             }
             val assistantName = json.optString("assistantName", "ARUU")
-            val model = resolveSafeModel(json.optString("model", "gemini-4-hydrogen"))
+            val model = resolveSafeModel(json.optString("model", "gemini-3.5-flash-lite"))
             val api = GeminiApi(requireGeminiKey())
             val systemInstruction =
-                "You are $assistantName, a voice-controlled AI action router supporting Hindi, Hinglish, and English.\n" +
+                "You are $assistantName, a fast voice-controlled AI action router supporting Hindi, Hinglish, and English. Reply in the SAME language as the user.\n" +
                     "Classify the user's spoken/typed command into ONE action:\n" +
                     "- \"create_website\": user asks to build/make a website, landing page, or web app.\n" +
                     "- \"create_game\": user asks to make a small game (e.g., racing, snake, shooter, quiz).\n" +
@@ -556,7 +564,10 @@ class AiEndpoints(private val apiKeyProvider: () -> String) {
                     "- \"create_pdf\": user asks to create a PDF on a topic.\n" +
                     "- \"phone_control\": user asks to open a mobile app (YouTube, WhatsApp, Camera, Gallery, ChatGPT, Notes, Settings, Wi-Fi, Bluetooth), search inside an app (\"YouTube me lofi search karo\", \"Google me weather search karo\", \"ChatGPT me image banao\"), toggle flashlight, set volume/brightness, play/pause music, set alarm/reminder, navigate Home/Back/Recents, scroll/tap, read the screen, or write a note/shayari.\n" +
                     "- \"chat_answer\": general question, conversation, or explanation.\n\n" +
-                    "Provide a short, friendly spokenReply in the user's language (Hinglish/Hindi/English), plus clean parameters for the chosen action."
+                    "IMPORTANT for voice speed:\n" +
+                    "- For \"chat_answer\": answer the user's question DIRECTLY inside spokenReply in 1-3 short sentences (max 45 words), same language as the user. Put the same short answer in answerText. Never say you will answer later or tell them to open another app.\n" +
+                    "- For all other actions: spokenReply is one short confirmation sentence (max 20 words) saying what you are doing/opening now.\n" +
+                    "- Fill only the parameters needed for the chosen action."
             val schema = JSONObject()
                 .put("type", "object")
                 .put(
@@ -590,6 +601,12 @@ class AiEndpoints(private val apiKeyProvider: () -> String) {
                 .put("system_instruction", systemInstruction)
                 .put("input", command)
                 .put("store", false)
+                .put(
+                    "generation_config",
+                    JSONObject()
+                        .put("thinking_level", if (model == "gemini-3.5-flash-lite") "minimal" else "low")
+                        .put("max_output_tokens", 640)
+                )
                 .put(
                     "response_format",
                     JSONObject().put("type", "text").put("mime_type", "application/json").put("schema", schema)
@@ -785,6 +802,42 @@ class AiEndpoints(private val apiKeyProvider: () -> String) {
     // -------------------------------------------------------------------------
     private fun resolveSafeModel(model: String?): String =
         if (model == "gemini-3.5-flash-lite") "gemini-3.5-flash-lite" else "gemini-4-hydrogen"
+
+    /** Only allow safe generation options from clients (thinking speed / output size). */
+    private fun sanitizeGenerationConfig(json: JSONObject?): JSONObject? {
+        if (json == null) return null
+        val out = JSONObject()
+        val thinking = json.optString("thinking_level", json.optString("thinkingLevel", ""))
+        if (thinking == "minimal" || thinking == "low" || thinking == "medium" || thinking == "high") {
+            out.put("thinking_level", thinking)
+        }
+        val maxTokens = if (json.has("max_output_tokens")) json.optInt("max_output_tokens", 0)
+            else json.optInt("maxOutputTokens", 0)
+        if (maxTokens > 0) out.put("max_output_tokens", minOf(maxTokens, 32768))
+        if (json.has("temperature")) {
+            val t = json.optDouble("temperature", Double.NaN)
+            if (!t.isNaN() && t >= 0.0 && t <= 2.0) out.put("temperature", t)
+        }
+        val topP = if (json.has("top_p")) json.optDouble("top_p", Double.NaN)
+            else json.optDouble("topP", Double.NaN)
+        if (!topP.isNaN() && topP > 0.0 && topP <= 1.0) out.put("top_p", topP)
+        val speech = json.opt("speech_config")
+        if (speech != null) out.put("speech_config", speech)
+        return if (out.length() > 0) out else null
+    }
+
+    /** Only allow JSON-schema / text structured output formats from clients. */
+    private fun sanitizeResponseFormat(json: JSONObject?): JSONObject? {
+        if (json == null) return null
+        val type = json.optString("type", "text").ifBlank { "text" }
+        if (type != "text" && type != "audio") return null
+        val out = JSONObject().put("type", type)
+        val mime = json.optString("mime_type", json.optString("mimeType", ""))
+        if (mime.isNotEmpty()) out.put("mime_type", mime)
+        val schema = json.optJSONObject("schema")
+        if (schema != null) out.put("schema", schema)
+        return out
+    }
 
     private fun formatErrors(errors: JSONArray): String {
         val lines = mutableListOf<String>()

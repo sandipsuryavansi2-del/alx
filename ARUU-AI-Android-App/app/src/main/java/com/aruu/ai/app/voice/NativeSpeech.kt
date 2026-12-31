@@ -26,6 +26,12 @@ class NativeSpeech(
     private var listening = false
     private var pendingLang: String? = null
     private var pendingInterim: Boolean = false
+    private var startTimeout: Runnable? = null
+
+    private fun cancelStartTimeout() {
+        startTimeout?.let { main.removeCallbacks(it) }
+        startTimeout = null
+    }
 
     private fun hasMicPermission(): Boolean =
         ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) ==
@@ -79,6 +85,7 @@ class NativeSpeech(
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (recognizer !== rec) return
+                cancelStartTimeout()
                 listening = true
                 onEvent("start", "")
             }
@@ -90,6 +97,7 @@ class NativeSpeech(
 
             override fun onError(error: Int) {
                 if (recognizer !== rec) return
+                cancelStartTimeout()
                 listening = false
                 onEvent("error", mapError(error))
                 onEvent("end", "")
@@ -98,6 +106,7 @@ class NativeSpeech(
 
             override fun onResults(results: Bundle?) {
                 if (recognizer !== rec) return
+                cancelStartTimeout()
                 val text = firstResult(results)
                 listening = false
                 if (text.isNotEmpty()) onEvent("result", text) else onEvent("error", "no-speech")
@@ -121,6 +130,9 @@ class NativeSpeech(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, interim)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, activity.packageName)
+            // Finish sooner after the user stops speaking (hints; engines may ignore them).
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
         }
         try {
             rec.startListening(intent)
@@ -128,7 +140,20 @@ class NativeSpeech(
             onEvent("error", "service-not-allowed")
             onEvent("end", "")
             destroyRecognizer()
+            return
         }
+        // Some broken engines never call onReadyForSpeech/onError — never hang the UI.
+        cancelStartTimeout()
+        val timeout = Runnable {
+            if (recognizer === rec && !listening) {
+                startTimeout = null
+                onEvent("error", "no-speech")
+                onEvent("end", "")
+                destroyRecognizer()
+            }
+        }
+        startTimeout = timeout
+        main.postDelayed(timeout, 9000L)
     }
 
     private fun firstResult(bundle: Bundle?): String {
@@ -142,7 +167,7 @@ class NativeSpeech(
         SpeechRecognizer.ERROR_NETWORK,
         SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network"
         SpeechRecognizer.ERROR_NO_MATCH -> "no-speech"
-        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "service-not-allowed"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "busy"
         SpeechRecognizer.ERROR_SERVER -> "network"
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no-speech"
         SpeechRecognizer.ERROR_CLIENT -> "aborted"
@@ -176,6 +201,7 @@ class NativeSpeech(
     fun abort() {
         main.post {
             pendingLang = null
+            cancelStartTimeout()
             val rec = recognizer
             if (rec != null) {
                 try {
@@ -193,6 +219,7 @@ class NativeSpeech(
     }
 
     private fun destroyRecognizer() {
+        cancelStartTimeout()
         val rec = recognizer
         recognizer = null
         if (rec != null) {

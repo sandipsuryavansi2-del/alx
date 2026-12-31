@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   BookOpen,
@@ -32,7 +32,7 @@ import {
 import { useAruu } from '../context/AruuContext';
 import type { ChatAttachment, ChatMessage, ChatSession, ChatSource } from '../types/aruu';
 import { decryptApiKey } from '../utils/crypto';
-import { getEnabledSkillsText } from '../utils/skillsStore';
+import { getEnabledSkillsText, getFastQuizSkillPrompt } from '../utils/skillsStore';
 import { blobToBase64, createWavBlobFromTextCadence, triggerDownload } from '../utils/audioWav';
 import { detectSpeechLang, synthesizeSpeech, ttsResultToBlob } from '../utils/ttsAudio';
 import { generateStyledPdf } from '../utils/styledPdf';
@@ -43,11 +43,100 @@ import { Model3DPreview } from './Model3DPreview';
 import { MindMapPreview } from './MindMapPreview';
 import { buildBundledSrcDoc } from './AutoDeveloperView';
 import { looksLikeMindMap, MIND_MAP_INSTRUCTION, parseMindMap, type MindMapSpec } from '../utils/mindMap';
-import { looksLikeQuizRequest, QUIZ_GENERATOR_INSTRUCTION, parseQuiz, type Quiz } from '../utils/quiz';
+import {
+  countQuizQuestionsInPartial,
+  estimateQuizQuestionCount,
+  extractQuizCountField,
+  looksLikeQuizRequest,
+  parseQuiz,
+  QUIZ_GENERATOR_INSTRUCTION,
+  QUIZ_JSON_SCHEMA,
+  type Quiz,
+} from '../utils/quiz';
 import { QuizGenerator } from './QuizGenerator';
 import type { AutoDevProject, ProjectFile } from '../types/aruu';
 import { looksLikeModelRequest, MODEL_SPEC_INSTRUCTION, parseModelSpec, type ModelSpec } from '../utils/model3d';
 import { VoiceOrbModal } from './VoiceOrbModal';
+
+type QuizProgressPhase = 'connecting' | 'generating' | 'finalizing' | 'repair' | 'fallback';
+
+interface QuizProgressState {
+  msgId: string;
+  startedAt: number;
+  total: number;
+  ready: number;
+  phase: QuizProgressPhase;
+}
+
+interface QuizProgressUpdate {
+  total?: number;
+  ready?: number;
+  phase?: QuizProgressPhase;
+}
+
+const QuizGenerationProgress: React.FC<{
+  progress: QuizProgressState;
+  assistantName: string;
+}> = ({ progress, assistantName }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 300);
+    return () => window.clearInterval(timer);
+  }, []);
+  const elapsed = Math.max(0, Math.floor((now - progress.startedAt) / 1000));
+  const total = Math.max(1, progress.total);
+  const ready = Math.max(0, Math.min(progress.ready, total));
+  const remaining = Math.max(0, total - ready);
+  const pct =
+    progress.phase === 'connecting'
+      ? 8
+      : progress.phase === 'repair'
+        ? 70
+        : Math.max(8, Math.min(96, Math.round((ready / total) * 100)));
+  const label =
+    progress.phase === 'connecting'
+      ? 'Fast Quiz engine connect ho raha hai...'
+      : progress.phase === 'repair'
+        ? 'Format sudhar raha hoon — answer key verify ho rahi hai...'
+        : progress.phase === 'finalizing'
+          ? 'Quiz taiyaar ho raha hai...'
+          : ready === 0
+            ? 'Question paper ban raha hai...'
+            : `Questions ready ho rahe hain... ${remaining > 0 ? `${remaining} baki hain` : 'bas final check'}`;
+  return (
+    <div className="w-full space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 text-fuchsia-600 dark:text-fuchsia-300">
+          <Zap className="w-4 h-4" />
+          <span>Fast Quiz</span>
+          <span className="font-normal text-slate-500 dark:text-slate-400">· {elapsed}s</span>
+        </div>
+        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+          {progress.phase === 'repair' ? 'Repairing...' : `${ready}/${total} ready`}
+        </span>
+      </div>
+      <div className="h-2 rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
+        <div
+          className="h-full rounded-full bg-gradient-to-r from-fuchsia-500 via-pink-500 to-cyan-500 transition-all duration-300"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+        <span>{label}</span>
+        <span className="shrink-0 font-medium">
+          {progress.phase === 'repair'
+            ? 'Almost done'
+            : remaining > 0
+              ? `${remaining} baki`
+              : 'Finishing...'}
+        </span>
+      </div>
+      <div className="text-[10px] text-slate-400">
+        {assistantName} · Flash Lite fast mode · live progress
+      </div>
+    </div>
+  );
+};
 
 const STARTER_PROMPTS = [
   'Explain quantum computing in simple Hinglish',
@@ -64,6 +153,7 @@ export const AssistantView: React.FC = () => {
     setProviders,
     activeProviderId,
     setActiveProviderId,
+    studyMode: quizStudyMode,
     sessions,
     setSessions,
     activeSessionId,
@@ -93,7 +183,7 @@ export const AssistantView: React.FC = () => {
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [messageModels, setMessageModels] = useState<Record<string, ModelSpec>>({});
   const [messageMindMaps, setMessageMindMaps] = useState<Record<string, MindMapSpec>>({});
-  const [quizStudyMode, setQuizStudyMode] = useState(false);
+  const [quizProgress, setQuizProgress] = useState<QuizProgressState | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [messageProjects, setMessageProjects] = useState<Record<string, AutoDevProject>>({});
   const [superSearch, setSuperSearch] = useState(false);
@@ -167,7 +257,7 @@ export const AssistantView: React.FC = () => {
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  }, [input, quizStudyMode]);
+  }, [input]);
 
   useLayoutEffect(() => {
     // Switching chat: jump straight to the latest message and follow new output again.
@@ -484,54 +574,161 @@ export const AssistantView: React.FC = () => {
     text: string,
     quizAttachments: ChatAttachment[] = [],
     signal?: AbortSignal,
-    history: Array<{ role: 'user' | 'assistant'; content: string }> = []
+    history: Array<{ role: 'user' | 'assistant'; content: string }> = [],
+    onProgress?: (patch: QuizProgressUpdate) => void
   ): Promise<Quiz | null> => {
-    try {
+    const skillPrompt = getFastQuizSkillPrompt();
+    const systemInstruction = `${QUIZ_GENERATOR_INSTRUCTION}${skillPrompt ? `\n\n${skillPrompt}` : ''}`;
+    const attachmentsPayload = quizAttachments.map((a) => ({
+      kind: a.kind,
+      mimeType: a.mimeType,
+      data: a.data,
+    }));
+
+    const requestQuiz = async (
+      messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+      streamMode: boolean,
+      opts: { schema?: boolean; onRaw?: (raw: string) => void } = {}
+    ): Promise<string> => {
+      const useSchema = opts.schema !== false;
       const resp = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal,
         body: JSON.stringify({
-          stream: false,
-          systemInstruction: QUIZ_GENERATOR_INSTRUCTION,
-          attachments: quizAttachments.map((a) => ({
-            kind: a.kind,
-            mimeType: a.mimeType,
-            data: a.data,
-          })),
-          messages: [...history, { role: 'user', content: text }],
+          model: 'gemini-3.5-flash-lite',
+          fast: true,
+          stream: streamMode,
+          systemInstruction,
+          generationConfig: { thinking_level: 'minimal', max_output_tokens: 8192 },
+          ...(useSchema
+            ? {
+                responseFormat: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: QUIZ_JSON_SCHEMA,
+                },
+              }
+            : {}),
+          attachments: attachmentsPayload,
+          messages,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) return null;
-      const raw = String(data.text || '');
-      const first = parseQuiz(raw);
-      if (first) return first;
+      if (!resp.ok) return '';
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!streamMode || !contentType.includes('text/event-stream') || !resp.body) {
+        const data = await resp.json();
+        const out = String(data?.text || '');
+        if (out) opts.onRaw?.(out);
+        return out;
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let raw = '';
+      let streamError = '';
+      const handleLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) return;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+        try {
+          const ev = JSON.parse(payload) as { type?: string; text?: string; error?: string };
+          if (ev.type === 'delta' && typeof ev.text === 'string' && ev.text) {
+            raw += ev.text;
+            opts.onRaw?.(raw);
+          } else if (ev.type === 'error') {
+            streamError = String(ev.error || 'Quiz stream failed');
+          }
+        } catch {
+          /* ignore malformed SSE line */
+        }
+      };
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nl = buffer.indexOf('\n');
+        while (nl >= 0) {
+          handleLine(buffer.slice(0, nl));
+          buffer = buffer.slice(nl + 1);
+          nl = buffer.indexOf('\n');
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleLine(buffer);
+      if (!raw && streamError) return '';
+      return raw;
+    };
+
+    try {
+      let total = estimateQuizQuestionCount(text, quizAttachments.length > 0);
+      let lastReady = 0;
+      const reportRaw = (raw: string, phase: QuizProgressPhase) => {
+        const countField = extractQuizCountField(raw);
+        if (countField) total = countField;
+        const ready = Math.min(total, countQuizQuestionsInPartial(raw));
+        if (ready !== lastReady || countField) {
+          lastReady = ready;
+          onProgress?.({ total, ready, phase });
+        }
+      };
+      const baseMessages = [...history, { role: 'user' as const, content: text }];
+
+      onProgress?.({ phase: 'connecting', total, ready: 0 });
+      let raw = await requestQuiz(baseMessages, true, {
+        onRaw: (r) => reportRaw(r, 'generating'),
+      });
+
+      if (!raw.trim() && !signal?.aborted) {
+        // Stream unavailable: one fast non-streaming attempt with the same schema.
+        raw = await requestQuiz(baseMessages, false, {
+          onRaw: (r) => reportRaw(r, 'generating'),
+        });
+      }
+      if (!raw.trim() && !signal?.aborted) {
+        // Schema unsupported/failed: fast JSON-prompted request without response_format.
+        raw = await requestQuiz(baseMessages, false, {
+          schema: false,
+          onRaw: (r) => reportRaw(r, 'generating'),
+        });
+      }
       if (!raw.trim() || signal?.aborted) return null;
 
-      // One repair pass: ask the model to convert its plain-text quiz into strict JSON.
-      const repairResp = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        body: JSON.stringify({
-          stream: false,
-          systemInstruction: QUIZ_GENERATOR_INSTRUCTION,
-          messages: [
-            ...history,
-            { role: 'user', content: text },
-            { role: 'assistant', content: raw.slice(0, 6000) },
-            {
-              role: 'user',
-              content:
-                'Convert the quiz above into the required strict JSON schema only. Keep every question, all 4 options A-D, the correct answer key, solution and shortcut. Return JSON only.',
-            },
-          ],
-        }),
-      });
-      if (!repairResp.ok) return null;
-      const repairData = await repairResp.json();
-      return parseQuiz(String(repairData.text || ''));
+      const parsed = parseQuiz(raw);
+      if (parsed) {
+        onProgress?.({
+          phase: 'finalizing',
+          total: parsed.questions.length,
+          ready: parsed.questions.length,
+        });
+        return parsed;
+      }
+
+      onProgress?.({ phase: 'repair', ready: 0 });
+      const repairRaw = await requestQuiz(
+        [
+          ...history,
+          { role: 'user', content: text },
+          { role: 'assistant', content: raw.slice(0, 8000) },
+          {
+            role: 'user',
+            content:
+              'Convert the quiz above into the required strict JSON schema only. Keep every question, all 4 options A-D, the correct answer key, solution and shortcut. Return JSON only.',
+          },
+        ],
+        false
+      );
+      const repaired = parseQuiz(repairRaw);
+      if (repaired) {
+        onProgress?.({
+          phase: 'finalizing',
+          total: repaired.questions.length,
+          ready: repaired.questions.length,
+        });
+      }
+      return repaired;
     } catch {
       return null;
     }
@@ -637,16 +834,28 @@ export const AssistantView: React.FC = () => {
     if (quizFlowRequested) {
       const quizHistory = updatedMessages
         .slice(0, -1)
-        .slice(-4)
-        .map((m) => ({ role: m.role, content: m.content.slice(0, 1200) }));
+        .slice(-2)
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 700) }));
+      setQuizProgress({
+        msgId: assistantMsgId,
+        startedAt: Date.now(),
+        total: estimateQuizQuestionCount(promptText, currentAttachments.length > 0),
+        ready: 0,
+        phase: 'connecting',
+      });
       const quiz = await tryGenerateQuiz(
         promptText,
         currentAttachments,
         controller.signal,
-        quizHistory
+        quizHistory,
+        (patch) =>
+          setQuizProgress((prev) =>
+            prev && prev.msgId === assistantMsgId ? { ...prev, ...patch } : prev
+          )
       );
+      setQuizProgress(null);
       if (quiz) {
-        const summary = `📚 **${quizStudyMode ? 'Study Mode quiz' : 'Quiz'} ready** — ${quiz.questions.length} questions${
+        const summary = `⚡ **${quizStudyMode ? 'Study Mode quiz' : 'Quiz'} ready** — ${quiz.questions.length} questions${
           quiz.subject ? ` · ${quiz.subject}` : ''
         }${quiz.topic ? ` · ${quiz.topic}` : ''}. Neeche options par click karke answer do; sahi/galat turant dikhega.`;
         autoFollowRef.current = false;
@@ -1195,21 +1404,6 @@ export const AssistantView: React.FC = () => {
         </button>
         <button
           type="button"
-          onClick={() => setQuizStudyMode((v) => !v)}
-          aria-label="Toggle Quiz Study Mode"
-          aria-pressed={quizStudyMode}
-          title="Quiz Study Mode: koi bhi question ya topic likho/paste karo, AI usi type ke clickable questions bana dega"
-          className={`${base} ${
-            quizStudyMode
-              ? 'border-emerald-500/70 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-              : idle
-          }`}
-        >
-          <BookOpen className="w-3.5 h-3.5 text-emerald-500" />
-          <span>{quizStudyMode ? 'Study Mode ON' : 'Study Mode'}</span>
-        </button>
-        <button
-          type="button"
           onClick={handleExportChatPdf}
           disabled={!activeSession || activeSession.messages.length === 0}
           aria-label="Export chat as PDF"
@@ -1367,21 +1561,6 @@ export const AssistantView: React.FC = () => {
                   </option>
                 ))}
               </select>
-              <button
-                type="button"
-                onClick={() => setQuizStudyMode((v) => !v)}
-                aria-label="Toggle Quiz Study Mode"
-                aria-pressed={quizStudyMode}
-                title="Study Mode: question/topic/pasted question bhejo — usi type ke clickable questions milenge"
-                className={`sm:hidden h-10 px-2 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1 shrink-0 ${
-                  quizStudyMode
-                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                    : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <BookOpen className="w-3.5 h-3.5 text-emerald-500" />
-                <span>{quizStudyMode ? 'Study ON' : 'Study Mode'}</span>
-              </button>
               <button
                 type="button"
                 onClick={() => setToolsOpen((v) => !v)}
@@ -1783,6 +1962,18 @@ export const AssistantView: React.FC = () => {
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-2xl mb-6">
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendMessage(
+                      undefined,
+                      '⚡ Fast Quiz: SSC Maths ke 5 questions banao — Hindi/Hinglish, solution + shortcut ke saath'
+                    )
+                  }
+                  className="text-left p-3.5 rounded-2xl border border-fuchsia-500/40 bg-fuchsia-500/10 hover:border-fuchsia-500 transition-colors text-xs md:text-sm font-semibold text-fuchsia-700 dark:text-fuchsia-300"
+                >
+                  ⚡ Fast Quiz: 5 SSC Maths questions (solution + shortcut)
+                </button>
                 {STARTER_PROMPTS.map((sp) => (
                   <button
                     key={sp}
@@ -1859,7 +2050,10 @@ export const AssistantView: React.FC = () => {
                 const isUser = msg.role === 'user';
                 const isLastAssistant =
                   !isUser && idx === activeSession.messages.length - 1;
-                const hasQuiz = !isUser && Boolean(msg.quiz);
+                const hasQuiz =
+                  !isUser &&
+                  (Boolean(msg.quiz) ||
+                    (isGenerating && quizProgress?.msgId === msg.id));
                 return (
                   <div
                     key={msg.id}
@@ -1938,6 +2132,11 @@ export const AssistantView: React.FC = () => {
                             </div>
                           )}
                         </>
+                      ) : isGenerating && quizProgress && quizProgress.msgId === msg.id ? (
+                        <QuizGenerationProgress
+                          progress={quizProgress}
+                          assistantName={identity.assistantName}
+                        />
                       ) : (
                         <div className="aruu-shimmer flex items-center gap-2 text-xs text-slate-400 py-1 rounded-lg px-2">
                           <span className="inline-block w-2 h-2 rounded-full bg-pink-500 animate-bounce" />
@@ -2104,23 +2303,6 @@ export const AssistantView: React.FC = () => {
 
         {/* Composer */}
         <div className="shrink-0 px-2 sm:px-4 md:px-8 pb-2 pt-1.5 border-t border-slate-200 dark:border-white/10 bg-white/75 dark:bg-[#0a0a13]/85 backdrop-blur-md">
-          {quizStudyMode && (
-            <div className="max-w-4xl mx-auto mb-1.5 px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
-              <span
-                className="truncate"
-                title="Study Mode ON — koi bhi question ya topic likho/paste karo; AI usi type ke questions bana kar clickable quiz dega."
-              >
-                📚 Study Mode ON — question/topic/paste karo, same-type clickable quiz milega.
-              </span>
-              <button
-                type="button"
-                onClick={() => setQuizStudyMode(false)}
-                className="shrink-0 px-2 py-0.5 rounded-md border border-emerald-500/40 font-semibold"
-              >
-                Off
-              </button>
-            </div>
-          )}
           {attachments.length > 0 && (
             <div className="max-w-4xl mx-auto flex flex-wrap gap-2 mb-2">
               {attachments.map((att, i) => (
@@ -2194,11 +2376,7 @@ export const AssistantView: React.FC = () => {
                   sendMessage();
                 }
               }}
-              placeholder={
-                quizStudyMode
-                  ? 'Study Mode: question ya topic likho/paste karo — same-type clickable quiz milega...'
-                  : `Message ${identity.assistantName}, paste a Photo, or attach a PDF...`
-              }
+              placeholder={`Message ${identity.assistantName}, paste a Photo, or attach a PDF...`}
               className="w-full min-h-[44px] max-h-40 px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-sm leading-relaxed text-slate-900 dark:text-white focus:outline-none focus:border-pink-500 resize-none overflow-y-auto"
             />
 

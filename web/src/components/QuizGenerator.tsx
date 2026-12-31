@@ -650,6 +650,10 @@ const AllQuestions: React.FC<{ spec: Quiz }> = ({ spec }) => (
 export const QuizGenerator: React.FC<QuizGeneratorProps> = ({ spec }) => {
   const [mode, setMode] = useState<Mode>('study');
   const [expanded, setExpanded] = useState(false);
+  // Regenerating a quiz in the same chat bubble must reset answers/scores.
+  const specKey = `${spec.questions.length}-${spec.questions[0]?.question.slice(0, 40) ?? ''}-${
+    spec.questions[spec.questions.length - 1]?.question.slice(0, 40) ?? ''
+  }`;
 
   useEffect(() => {
     if (!expanded) return;
@@ -728,10 +732,10 @@ export const QuizGenerator: React.FC<QuizGeneratorProps> = ({ spec }) => {
           ))}
         </div>
 
-        {mode === 'study' && <StudyMode spec={spec} />}
-        {mode === 'practice' && <PracticeMode spec={spec} />}
-        {mode === 'exam' && <ExamMode spec={spec} />}
-        {mode === 'answers' && <AllQuestions spec={spec} />}
+        {mode === 'study' && <StudyMode key={specKey} spec={spec} />}
+        {mode === 'practice' && <PracticeMode key={specKey} spec={spec} />}
+        {mode === 'exam' && <ExamMode key={specKey} spec={spec} />}
+        {mode === 'answers' && <AllQuestions key={specKey} spec={spec} />}
       </div>
     </div>
   );

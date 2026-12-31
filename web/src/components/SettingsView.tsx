@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   Download,
   Edit3,
@@ -445,6 +446,8 @@ export const SettingsView: React.FC = () => {
     setProviders,
     activeProviderId,
     setActiveProviderId,
+    studyMode,
+    setStudyMode,
     sessions,
     setSessions,
   } = useAruu();
@@ -1126,6 +1129,61 @@ export const SettingsView: React.FC = () => {
   return (
     <div className="h-full w-full max-w-full overflow-y-auto overflow-x-hidden p-4 md:p-6">
       <div className="max-w-5xl mx-auto space-y-6 pb-12">
+        {/* 1. Study Mode + Fast Quiz controls */}
+        <section className="rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-transparent to-cyan-500/10 p-5 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <BookOpen className="w-5 h-5 text-emerald-500 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-lg font-bold">Study Mode &amp; Fast Quiz</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Yahan se Study Mode ON/OFF karo — AI Chat me alag banner nahi aayega.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={studyMode}
+              aria-label="Toggle Study Mode"
+              onClick={() => setStudyMode((v) => !v)}
+              className={`shrink-0 inline-flex items-center gap-2 pl-2 pr-1 py-1 rounded-full border text-xs font-bold transition-colors ${
+                studyMode
+                  ? 'border-emerald-500 bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-300 dark:border-white/15 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <span>{studyMode ? 'ON' : 'OFF'}</span>
+              <span
+                className={`relative w-9 h-5 rounded-full transition-colors ${
+                  studyMode ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-white/15'
+                }`}
+              >
+                <span
+                  className="absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all"
+                  style={{ left: studyMode ? '18px' : '2px' }}
+                />
+              </span>
+            </button>
+          </div>
+          <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            <b>ON:</b> koi bhi question, topic ya photo/PDF bhejo — usi type ke clickable quiz (options, answer key, solution + shortcut) turant banenge.
+            <br />
+            <b>OFF:</b> normal AI Chat chalega; phir bhi &quot;quiz banao&quot; ya question paper paste karne par quiz ban jayega.
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+            <span className="px-2 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300">
+              ⚡ Fast engine: Flash Lite + minimal thinking
+            </span>
+            <span className="px-2 py-1 rounded-lg bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300">
+              🧠 Built-in skill: Fast Quiz Master
+            </span>
+            <span className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+              📊 Live progress: kitne questions ready
+            </span>
+          </div>
+        </section>
+
         {/* 2. App Name, Logo & AI Assistant Name Customization */}
         <section className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-white/[0.03] p-5 space-y-4">
           <h2 className="text-lg font-bold">App Logo &amp; AI Assistant Identity</h2>

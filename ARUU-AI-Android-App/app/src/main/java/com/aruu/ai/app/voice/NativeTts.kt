@@ -15,6 +15,12 @@ import java.util.concurrent.ConcurrentHashMap
  * Native Android TextToSpeech backed implementation of the web's
  * `speechSynthesis.speak()` calls (Voice Studio, Assistant auto-read,
  * Auto Developer voice replies and PDF narration).
+ *
+ * Live speech and WAV export ("Save clip") are serialized on the same TTS
+ * engine: an export never interrupts an utterance that is currently playing,
+ * and new speech waits for an in-flight export to finish. A watchdog recovers
+ * if a device TTS engine forgets to fire onDone/onError, so the voice loop
+ * can never stay stuck.
  */
 class NativeTts(
     context: Context,
@@ -34,14 +40,25 @@ class NativeTts(
         val volume: Float
     )
 
+    private data class ExportRequest(
+        val id: String,
+        val text: String,
+        val lang: String,
+        val rate: Double,
+        val pitch: Double
+    )
+
     private val main = Handler(Looper.getMainLooper())
     private val queue = ArrayDeque<Utter>()
+    private val exportQueue = ArrayDeque<ExportRequest>()
     private val ignoredIds = HashSet<String>()
     private var current: Utter? = null
     private var tts: TextToSpeech? = null
     private var ready = false
     private var initFailed = false
     private var paused = false
+    private var exporting = false
+    private var watchdog: Runnable? = null
 
     init {
         main.post {
@@ -52,6 +69,7 @@ class NativeTts(
                             ready = true
                             configureListener()
                             playNext()
+                            runNextExport()
                         } else {
                             initFailed = true
                             failAll()
@@ -80,7 +98,12 @@ class NativeTts(
                 if (utteranceId == null) return
                 val exportFile = synthRequests.remove(utteranceId)
                 if (exportFile != null) {
-                    main.post { finishExport(utteranceId, exportFile) }
+                    main.post {
+                        exporting = false
+                        finishExport(utteranceId, exportFile)
+                        playNext()
+                        runNextExport()
+                    }
                     return
                 }
                 if (ignoredIds.contains(utteranceId)) return
@@ -88,8 +111,10 @@ class NativeTts(
                     if (ignoredIds.contains(utteranceId)) return@post
                     if (current?.id == utteranceId) {
                         current = null
+                        cancelWatchdog()
                         onEvent(utteranceId, "end")
                         playNext()
+                        runNextExport()
                     }
                 }
             }
@@ -104,14 +129,16 @@ class NativeTts(
             }
 
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                // Interrupted by cancel()/pause()/stop() — those methods manage state.
-                if (utteranceId != null) {
-                    val exportFile = synthRequests.remove(utteranceId)
-                    if (exportFile != null) {
-                        main.post {
-                            exportFile.delete()
-                            onFileEvent(utteranceId, null, null, "TTS export was stopped")
-                        }
+                if (utteranceId == null) return
+                val exportFile = synthRequests.remove(utteranceId)
+                if (exportFile != null) {
+                    // Export was interrupted (e.g. engine shutdown) — report and unblock queue.
+                    main.post {
+                        exporting = false
+                        exportFile.delete()
+                        onFileEvent(utteranceId, null, null, "TTS export was stopped")
+                        playNext()
+                        runNextExport()
                     }
                 }
             }
@@ -123,8 +150,11 @@ class NativeTts(
         val exportFile = synthRequests.remove(utteranceId)
         if (exportFile != null) {
             main.post {
+                exporting = false
                 exportFile.delete()
                 onFileEvent(utteranceId, null, null, "TTS synthesis failed")
+                playNext()
+                runNextExport()
             }
             return
         }
@@ -133,19 +163,32 @@ class NativeTts(
             if (ignoredIds.contains(utteranceId)) return@post
             if (current?.id == utteranceId) {
                 current = null
+                cancelWatchdog()
                 onEvent(utteranceId, "error")
                 playNext()
+                runNextExport()
             }
         }
     }
 
     private fun failAll() {
+        cancelWatchdog()
         val pending = mutableListOf<Utter>()
         current?.let { pending.add(it) }
         pending.addAll(queue)
         current = null
         queue.clear()
         for (u in pending) onEvent(u.id, "error")
+        while (exportQueue.isNotEmpty()) {
+            val req = exportQueue.removeFirst()
+            onFileEvent(req.id, null, null, "Text-to-Speech engine is not available. Phone settings me TTS engine check karo.")
+        }
+        for (id in synthRequests.keys.toList()) {
+            val file = synthRequests.remove(id) ?: continue
+            file.delete()
+            exporting = false
+            onFileEvent(id, null, null, "Text-to-Speech engine is not available. Phone settings me TTS engine check karo.")
+        }
     }
 
     private fun applyLanguage(engine: TextToSpeech, lang: String) {
@@ -164,70 +207,110 @@ class NativeTts(
         }
     }
 
-    /** Renders real spoken audio to a WAV file and returns it as base64. */
+    private fun cancelWatchdog() {
+        watchdog?.let { main.removeCallbacks(it) }
+        watchdog = null
+    }
+
+    private fun armWatchdog(u: Utter) {
+        cancelWatchdog()
+        val budget = minOf(120000L, maxOf(9000L, u.text.length * 220L + 6000L))
+        val runnable = Runnable {
+            if (current?.id == u.id) {
+                // Engine never delivered onDone/onError — recover instead of freezing the queue.
+                current = null
+                watchdog = null
+                try {
+                    tts?.stop()
+                } catch (_: Exception) {
+                }
+                onEvent(u.id, "end")
+                playNext()
+                runNextExport()
+            }
+        }
+        watchdog = runnable
+        main.postDelayed(runnable, budget)
+    }
+
+    /**
+     * Queues real spoken audio for WAV export. Runs only when live speech is
+     * idle so it never cuts off an utterance that is currently playing.
+     */
     fun synthesizeToFile(id: String, text: String, lang: String, rate: Double, pitch: Double) {
         main.post {
-            val engine = tts
-            if (engine == null || !ready || initFailed) {
-                onFileEvent(id, null, null, "Text-to-Speech engine is not available. Phone settings me TTS engine check karo.")
-                return@post
-            }
             if (text.isBlank()) {
                 onFileEvent(id, null, null, "Nothing to speak")
                 return@post
             }
-            try {
-                // Free the engine: file synthesis fails while another utterance plays.
-                val pending = mutableListOf<Utter>()
-                current?.let { pending.add(it) }
-                pending.addAll(queue)
-                for (u in pending) ignoredIds.add(u.id)
-                current = null
-                queue.clear()
-                try {
-                    engine.stop()
-                } catch (_: Exception) {
-                }
-
-                val dir = File(appContext.cacheDir, "tts-export").apply { mkdirs() }
-                val file = File(dir, "aruu-tts-${System.currentTimeMillis()}.wav")
-                synthRequests[id] = file
-                val targetLang = lang.ifBlank { "en-IN" }
-                applyLanguage(engine, targetLang)
-                // Prefer the best installed voice for this language.
-                try {
-                    val language = Locale.forLanguageTag(targetLang).language
-                    val bestVoice = engine.voices
-                        ?.filter { it.locale.language.equals(language, ignoreCase = true) }
-                        ?.maxByOrNull { it.quality }
-                    if (bestVoice != null) engine.voice = bestVoice
-                } catch (_: Exception) {
-                }
-                engine.setSpeechRate(rate.toFloat().coerceIn(0.1f, 4.0f))
-                engine.setPitch(pitch.toFloat().coerceIn(0.1f, 2.0f))
-                var result = engine.synthesizeToFile(text, Bundle(), file, id)
-                if (result != TextToSpeech.SUCCESS) {
-                    // Retry with the engine's default voice (some engines reject explicit voices).
-                    try {
-                        engine.voice = engine.defaultVoice
-                    } catch (_: Exception) {
-                    }
-                    result = engine.synthesizeToFile(text, Bundle(), file, id)
-                }
-                if (result != TextToSpeech.SUCCESS) {
-                    synthRequests.remove(id)
-                    file.delete()
-                    onFileEvent(
-                        id,
-                        null,
-                        null,
-                        "TTS engine file export support nahi karta. Settings → Text-to-speech me 'Speech Services by Google' select karo, ya sirf Speak use karo."
-                    )
-                }
-            } catch (e: Exception) {
-                synthRequests.remove(id)
-                onFileEvent(id, null, null, e.message ?: "TTS export failed")
+            if (initFailed) {
+                onFileEvent(id, null, null, "Text-to-Speech engine is not available. Phone settings me TTS engine check karo.")
+                return@post
             }
+            exportQueue.addLast(ExportRequest(id, text, lang, rate, pitch))
+            runNextExport()
+        }
+    }
+
+    private fun runNextExport() {
+        if (exporting || !ready || initFailed || current != null || queue.isNotEmpty()) return
+        val req = exportQueue.removeFirstOrNull() ?: return
+        val engine = tts
+        if (engine == null) {
+            onFileEvent(req.id, null, null, "Text-to-Speech engine is not available.")
+            runNextExport()
+            return
+        }
+        exporting = true
+        var file: File? = null
+        try {
+            val dir = File(appContext.cacheDir, "tts-export").apply { mkdirs() }
+            val outFile = File(dir, "aruu-tts-${System.currentTimeMillis()}-${System.nanoTime()}.wav")
+            file = outFile
+            synthRequests[req.id] = outFile
+            val targetLang = req.lang.ifBlank { "en-IN" }
+            applyLanguage(engine, targetLang)
+            // Prefer the best installed voice for this language.
+            try {
+                val language = Locale.forLanguageTag(targetLang).language
+                val bestVoice = engine.voices
+                    ?.filter { it.locale.language.equals(language, ignoreCase = true) }
+                    ?.maxByOrNull { it.quality }
+                if (bestVoice != null) engine.voice = bestVoice
+            } catch (_: Exception) {
+            }
+            engine.setSpeechRate(req.rate.toFloat().coerceIn(0.1f, 4.0f))
+            engine.setPitch(req.pitch.toFloat().coerceIn(0.1f, 2.0f))
+            var result = engine.synthesizeToFile(req.text, Bundle(), outFile, req.id)
+            if (result != TextToSpeech.SUCCESS) {
+                // Retry with the engine's default voice (some engines reject explicit voices).
+                try {
+                    engine.voice = engine.defaultVoice
+                } catch (_: Exception) {
+                }
+                result = engine.synthesizeToFile(req.text, Bundle(), outFile, req.id)
+            }
+            if (result != TextToSpeech.SUCCESS) {
+                synthRequests.remove(req.id)
+                outFile.delete()
+                exporting = false
+                onFileEvent(
+                    req.id,
+                    null,
+                    null,
+                    "TTS engine file export support nahi karta. Settings → Text-to-speech me 'Speech Services by Google' select karo, ya sirf Speak use karo."
+                )
+                runNextExport()
+            }
+        } catch (e: Exception) {
+            synthRequests.remove(req.id)
+            try {
+                file?.delete()
+            } catch (_: Exception) {
+            }
+            exporting = false
+            onFileEvent(req.id, null, null, e.message ?: "TTS export failed")
+            runNextExport()
         }
     }
 
@@ -282,7 +365,7 @@ class NativeTts(
     }
 
     private fun playNext() {
-        if (!ready || paused || current != null) return
+        if (!ready || paused || current != null || exporting) return
         val next = queue.removeFirstOrNull() ?: return
         val engine = tts ?: run {
             onEvent(next.id, "error")
@@ -296,12 +379,24 @@ class NativeTts(
             engine.setPitch(next.pitch)
             val params = Bundle()
             params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, next.volume)
-            engine.speak(next.text, TextToSpeech.QUEUE_FLUSH, params, next.id)
+            val queued = engine.speak(next.text, TextToSpeech.QUEUE_FLUSH, params, next.id)
+            if (queued != TextToSpeech.SUCCESS) {
+                ignoredIds.add(next.id)
+                current = null
+                cancelWatchdog()
+                onEvent(next.id, "error")
+                playNext()
+                runNextExport()
+                return
+            }
+            armWatchdog(next)
         } catch (e: Exception) {
             ignoredIds.add(next.id)
             current = null
+            cancelWatchdog()
             onEvent(next.id, "error")
             playNext()
+            runNextExport()
         }
     }
 
@@ -312,9 +407,12 @@ class NativeTts(
             val cur = current
             if (cur != null) {
                 ignoredIds.add(cur.id)
-                try {
-                    tts?.stop()
-                } catch (_: Exception) {
+                cancelWatchdog()
+                if (!exporting) {
+                    try {
+                        tts?.stop()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -331,14 +429,28 @@ class NativeTts(
                 try {
                     val params = Bundle()
                     params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, cur.volume)
-                    tts?.speak(cur.text, TextToSpeech.QUEUE_FLUSH, params, cur.id)
+                    val queued = tts?.speak(cur.text, TextToSpeech.QUEUE_FLUSH, params, cur.id)
+                        ?: TextToSpeech.ERROR
+                    if (queued != TextToSpeech.SUCCESS) {
+                        ignoredIds.add(cur.id)
+                        current = null
+                        cancelWatchdog()
+                        onEvent(cur.id, "error")
+                        playNext()
+                        runNextExport()
+                    } else {
+                        armWatchdog(cur)
+                    }
                 } catch (_: Exception) {
                     current = null
+                    cancelWatchdog()
                     onEvent(cur.id, "error")
                     playNext()
+                    runNextExport()
                 }
             } else {
                 playNext()
+                runNextExport()
             }
         }
     }
@@ -352,20 +464,34 @@ class NativeTts(
             for (u in pending) ignoredIds.add(u.id)
             current = null
             queue.clear()
-            try {
-                tts?.stop()
-            } catch (_: Exception) {
+            cancelWatchdog()
+            // While exporting there is no live speech; don't abort the export.
+            if (!exporting) {
+                try {
+                    tts?.stop()
+                } catch (_: Exception) {
+                }
             }
-            // The shim's cancel() already resets its state and drops callbacks for old ids.
-            main.postDelayed({ ignoredIds.clear() }, 2000)
+            main.postDelayed({
+                if (!exporting) ignoredIds.clear()
+                playNext()
+                runNextExport()
+            }, 250)
         }
     }
 
     fun shutdown() {
         main.post {
+            paused = false
+            cancelWatchdog()
             queue.clear()
+            exportQueue.clear()
             current?.let { ignoredIds.add(it.id) }
             current = null
+            exporting = false
+            for (id in synthRequests.keys.toList()) {
+                synthRequests.remove(id)?.delete()
+            }
             try {
                 tts?.stop()
                 tts?.shutdown()
