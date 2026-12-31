@@ -15,12 +15,20 @@ import {
 } from './mockStore';
 import type { MockSectionPlan, MockSpec } from './mockExams';
 import { formatMarks, languagePrompt } from './mockExams';
+import {
+  needsAnyDiagram,
+  needsMainDiagram,
+  sanitizeDiagram,
+  sanitizeOptionDiagrams,
+  splitInlineSvg,
+} from './diagram';
 
 // ───────────────────────── Batch schema + prompt ─────────────────────────
 
 export const MOCK_BATCH_SIZE = 10;
 export const MOCK_MAX_CONCURRENCY = 3;
-const MOCK_MAX_OUTPUT_TOKENS = 8192;
+// Diagrams (inline SVG) add output tokens, so keep room for 10 full questions.
+const MOCK_MAX_OUTPUT_TOKENS = 16384;
 const MOCK_REQUEST_TIMEOUT_MS = 125000;
 
 export const MOCK_BATCH_SCHEMA = {
@@ -39,6 +47,16 @@ export const MOCK_BATCH_SCHEMA = {
         properties: {
           number: { type: 'integer' },
           question: { type: 'string' },
+          diagram: { type: 'string' },
+          optionDiagrams: {
+            type: 'object',
+            properties: {
+              A: { type: 'string' },
+              B: { type: 'string' },
+              C: { type: 'string' },
+              D: { type: 'string' },
+            },
+          },
           options: {
             type: 'object',
             properties: {
@@ -54,7 +72,16 @@ export const MOCK_BATCH_SCHEMA = {
           shortcut: { type: 'string' },
           topic: { type: 'string' },
         },
-        required: ['number', 'question', 'options', 'correct', 'solution', 'shortcut', 'topic'],
+        required: [
+          'number',
+          'question',
+          'diagram',
+          'options',
+          'correct',
+          'solution',
+          'shortcut',
+          'topic',
+        ],
       },
     },
   },
@@ -69,6 +96,9 @@ Rules:
 - Every question MUST have exactly 4 options A, B, C, D and exactly ONE correct option; "correct" must be the letter "A", "B", "C" or "D". Verify calculations and facts before writing.
 - "solution" must be a clear 2-5 line explanation. "shortcut" must be a one-line exam trick / memory tip (empty string "" if none).
 - "topic" must be one of the allowed topics given in the user message.
+- DIAGRAMS (very important): Whenever a question needs or refers to a figure, you MUST draw it as inline SVG in the "diagram" field — never write "as shown in the figure / आकृति में / चित्र में / आरेख में" without an actual diagram. This is mandatory for Venn diagram questions (draw the actual circles with all labels/numbers/letters), figure series, mirror image, water image, paper folding/cutting, counting/embedded/hidden figures, dice/cube, graphs and geometry figures. Also include a clear diagram for seating arrangement (linear/circular), blood relation/family tree and direction sense questions where it helps. For figure-based options (e.g. mirror image, figure series, odd figure), put each option's SVG in "optionDiagrams" {A,B,C,D} and keep the option text short (e.g. "Figure A"). If no diagram is needed, set "diagram" to "".
+- SVG format for "diagram" and "optionDiagrams": one inline <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 220'>...</svg>; use only <rect>, <circle>, <ellipse>, <line>, <polyline>, <polygon>, <path>, <text>, <g>; use single quotes for attributes; white or light background; explicit dark strokes (#0f172a or #334155) and light fills (#e0f2fe, #fce7f3, #dcfce7, #fef3c7 with fill-opacity 0.6); font-family='Arial, sans-serif' font-size='13' to '16' fill='#0f172a'; labels in the requested language; keep all coordinates inside the viewBox and text non-overlapping. NO scripts, NO event handlers, NO external images/links, NO CSS variables/currentColor, NO markdown fences.
+- Example Venn diagram SVG: <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 220'><rect width='320' height='220' fill='#ffffff'/><circle cx='120' cy='110' r='72' fill='#dbeafe' fill-opacity='0.6' stroke='#0f172a' stroke-width='2.5'/><circle cx='200' cy='110' r='72' fill='#fce7f3' fill-opacity='0.6' stroke='#0f172a' stroke-width='2.5'/><text x='72' y='114' font-family='Arial, sans-serif' font-size='15' fill='#0f172a' text-anchor='middle'>A</text><text x='160' y='114' font-family='Arial, sans-serif' font-size='15' fill='#0f172a' text-anchor='middle'>A∩B</text><text x='248' y='114' font-family='Arial, sans-serif' font-size='15' fill='#0f172a' text-anchor='middle'>B</text></svg>
 - Never claim a question is an official previous-year question. No markdown, no commentary.`;
 
 export function buildBatchPrompt(
@@ -76,15 +106,21 @@ export function buildBatchPrompt(
   section: MockSectionPlan,
   startNumber: number,
   need: number,
-  recentTexts: string[]
+  recentTexts: string[],
+  feedback?: string
 ): string {
   const topicsLine = section.topics.join(', ');
+  const hasVennTopic = section.topics.some((t) => /venn/i.test(t));
+  const vennNote = hasVennTopic
+    ? `\n- This section includes Venn Diagram questions: every Venn Diagram question MUST contain the actual Venn diagram SVG in "diagram" (circles with labels/numbers/letters) — never give a Venn diagram question without its diagram.`
+    : '';
   const avoid =
     recentTexts.length > 0
       ? `\nAlready created questions in this test and earlier tests (DO NOT repeat or paraphrase these):\n${recentTexts
           .map((t, i) => `${i + 1}. ${t.replace(/\s+/g, ' ').slice(0, 150)}`)
           .join('\n')}`
       : '';
+  const feedbackNote = feedback ? `\n${feedback}` : '';
   return `Create EXACTLY ${need} fresh multiple-choice questions for the mock test below.
 Exam: ${spec.examName} — ${spec.stageName}
 Section: ${section.name} (${section.subject})
@@ -96,8 +132,9 @@ Requirements:
 - Exactly ${need} questions, no duplicates, no filler.
 - Each question has 4 options A, B, C, D with only ONE unambiguous correct option.
 - "solution": 2-5 line clear explanation; "shortcut": one-line trick/tip or "".
+- "diagram": complete inline <svg> figure whenever the question needs/references a figure (Venn diagram, seating arrangement, blood relation, mirror/water image, paper folding, figure series, dice, graph, geometry); otherwise "". "optionDiagrams": SVGs for figure-based options (A-D), otherwise omit.${vennNote}
 - Do not label anything as a previous-year question.
-- Return ONLY valid JSON matching the schema.${avoid}`;
+- Return ONLY valid JSON matching the schema.${feedbackNote}${avoid}`;
 }
 
 // ───────────────────────────── Helpers ─────────────────────────────
@@ -176,17 +213,34 @@ function normalizeQuestion(
   fallbackTopic: string
 ): MockQuestion | null {
   if (!q || !q.question || !q.options) return null;
+  const questionSplit = splitInlineSvg(q.question);
+  const questionText = questionSplit.text.trim();
+  if (!questionText) return null;
+  // Keep only sanitized SVG diagrams (also rescues diagrams the model put inline
+  // inside the question / option text instead of the diagram field).
+  const diagram = sanitizeDiagram(q.diagram) || sanitizeDiagram(questionSplit.svg);
+  let optionDiagrams = sanitizeOptionDiagrams(q.optionDiagrams);
   const options: Record<string, string> = {};
-  for (const key of ['A', 'B', 'C', 'D']) {
-    const val = (q.options[key] || '').trim();
+  for (const key of ['A', 'B', 'C', 'D'] as const) {
+    let val = (q.options[key] || '').trim();
     if (!val) return null;
+    const split = splitInlineSvg(val);
+    if (split.svg) {
+      const inline = sanitizeDiagram(split.svg);
+      if (inline) {
+        optionDiagrams = { ...(optionDiagrams || {}), [key]: optionDiagrams?.[key] || inline };
+      }
+      val = split.text.trim() || `Figure ${key}`;
+    }
     options[key] = val;
   }
   const correct = (q.correct || '').trim().toUpperCase();
   if (!['A', 'B', 'C', 'D'].includes(correct)) return null;
   return {
     number: 0,
-    question: q.question.trim(),
+    question: questionText,
+    ...(diagram ? { diagram } : {}),
+    ...(optionDiagrams ? { optionDiagrams } : {}),
     options,
     correct,
     solution: (q.solution || '').trim() || 'Solution upalabdh nahi hai.',
@@ -516,6 +570,7 @@ export async function generateMockPaper(
     let zeroStreak = 0;
     const systemInstruction = `${MOCK_GENERATOR_INSTRUCTION}\n\nEXAM: ${spec.examName} — ${spec.stageName}\nSECTION: ${sec.name} (${sec.subject})\nLANGUAGE: ${languagePrompt(spec.language)}`;
     const baseAvoid = pickAvoidForSection(sec.name);
+    let feedback = '';
 
     while (items.length < sec.count) {
       if (signal?.aborted) throw makeAbortError();
@@ -533,7 +588,7 @@ export async function generateMockPaper(
         recentTexts.push(t);
         if (recentTexts.length >= 40) break;
       }
-      const prompt = buildBatchPrompt(spec, sec, startNumber, need, recentTexts);
+      const prompt = buildBatchPrompt(spec, sec, startNumber, need, recentTexts, feedback);
 
       const raw = await requestBatchWithFallback({
         systemInstruction,
@@ -558,13 +613,47 @@ export async function generateMockPaper(
 
       const parsed = parseBatchQuestions(raw, need, sec);
       let added = 0;
+      let rejectedDuplicate = 0;
+      let rejectedDiagram = 0;
       for (const q of parsed) {
         if (items.length >= sec.count) break;
         const key = normalizeQuestionKey(q.question);
-        if (!key || seen.has(key)) continue;
+        if (!key || seen.has(key)) {
+          rejectedDuplicate++;
+          continue;
+        }
+        // Enforce diagrams: a question that refers to a figure / Venn diagram must
+        // carry its actual SVG (main diagram, or option diagrams for mirror/water
+        // image type questions). Otherwise reject → shortfall retry asks again.
+        const hasOptionDiagrams = Boolean(
+          q.optionDiagrams && Object.keys(q.optionDiagrams).length > 0
+        );
+        if (
+          (needsMainDiagram(q.question, q.topic) && !q.diagram) ||
+          (needsAnyDiagram(q.question, q.topic) && !q.diagram && !hasOptionDiagrams)
+        ) {
+          rejectedDiagram++;
+          continue;
+        }
         seen.add(key);
         items.push(q);
         added++;
+      }
+      if (rejectedDiagram > 0 || rejectedDuplicate > 0) {
+        const reasons: string[] = [];
+        if (rejectedDiagram > 0) {
+          reasons.push(
+            `${rejectedDiagram} question(s) were rejected because a figure/diagram was needed but no valid inline SVG was given — every such question MUST include a complete SVG in "diagram" (and "optionDiagrams" for figure-based options)`
+          );
+        }
+        if (rejectedDuplicate > 0) {
+          reasons.push(
+            `${rejectedDuplicate} question(s) were rejected as duplicate or already used — write completely new questions`
+          );
+        }
+        feedback = `Previous attempt feedback: ${reasons.join('; ')}. Fix this.`;
+      } else {
+        feedback = '';
       }
       if (added > 0) {
         zeroStreak = 0;

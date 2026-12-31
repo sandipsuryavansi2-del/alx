@@ -12,6 +12,10 @@ export interface QuizQuestion {
   shortcut?: string;
   /** Optional sub-topic tag (used by Mock Tests for topic-wise analysis). */
   topic?: string;
+  /** Optional inline SVG diagram for questions that need a figure (Venn diagram etc.). */
+  diagram?: string;
+  /** Optional inline SVG diagrams for figure-based options (A-D). */
+  optionDiagrams?: Partial<Record<'A' | 'B' | 'C' | 'D', string>>;
 }
 
 export interface Quiz {
@@ -234,6 +238,20 @@ function normalizeOptions(rawOpts: unknown): Record<string, string> | null {
   return result;
 }
 
+function normalizeOptionDiagrams(
+  raw: unknown
+): Partial<Record<'A' | 'B' | 'C' | 'D', string>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Partial<Record<'A' | 'B' | 'C' | 'D', string>> = {};
+  for (const [rawKey, rawValue] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof rawValue !== 'string' || !rawValue.trim()) continue;
+    const label = normalizeLabel(rawKey);
+    if (!label) continue;
+    out[label as 'A' | 'B' | 'C' | 'D'] = rawValue.trim();
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function normalizeCorrect(rawCorrect: unknown, options: Record<string, string>): string {
   if (rawCorrect === undefined || rawCorrect === null) return '';
   if (typeof rawCorrect === 'number' && Number.isFinite(rawCorrect)) {
@@ -355,6 +373,26 @@ function tryParseQuizJson(raw: string): Quiz | null {
     const shortcut =
       pickString(qo, ['shortcut', 'short_trick', 'shortTrick', 'trick', 'tip']) || undefined;
     const topic = pickString(qo, ['topic', 'subTopic', 'sub_topic', 'chapter']) || undefined;
+    const diagram =
+      pickString(qo, [
+        'diagram',
+        'diagramSvg',
+        'diagram_svg',
+        'figure',
+        'figureSvg',
+        'figure_svg',
+        'svg',
+        'imageSvg',
+        'image_svg',
+      ]) || undefined;
+    const optionDiagrams = normalizeOptionDiagrams(
+      qo.optionDiagrams ??
+        qo.option_diagrams ??
+        qo.optionFigures ??
+        qo.option_figures ??
+        qo.figureOptions ??
+        qo.figure_options
+    );
 
     questions.push({
       number: questions.length + 1,
@@ -364,6 +402,8 @@ function tryParseQuizJson(raw: string): Quiz | null {
       solution,
       shortcut,
       ...(topic ? { topic } : {}),
+      ...(diagram ? { diagram } : {}),
+      ...(optionDiagrams ? { optionDiagrams } : {}),
     });
   }
 

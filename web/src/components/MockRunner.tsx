@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { MockAttempt, MockPaper } from '../utils/mockStore';
 import { formatClock, formatMarks } from '../utils/mockExams';
+import { MissingDiagramNotice, QuestionDiagram } from './QuestionDiagram';
 
 interface MockRunnerProps {
   paper: MockPaper;
@@ -280,6 +281,17 @@ export const MockRunner: React.FC<MockRunnerProps> = ({
             <p className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap text-slate-900 dark:text-slate-100">
               {current.question}
             </p>
+            <QuestionDiagram
+              svg={current.diagram}
+              alt={`Question ${current.number} diagram`}
+            />
+            <MissingDiagramNotice
+              question={current.question}
+              topic={current.topic}
+              hasDiagram={Boolean(
+                current.diagram || (current.optionDiagrams && Object.keys(current.optionDiagrams).length > 0)
+              )}
+            />
           </div>
 
           <div className="grid gap-2.5">
@@ -308,8 +320,15 @@ export const MockRunner: React.FC<MockRunnerProps> = ({
                   >
                     {label}
                   </span>
-                  <span className="text-sm leading-relaxed whitespace-pre-wrap flex-1 text-slate-800 dark:text-slate-100">
-                    {text}
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm leading-relaxed whitespace-pre-wrap text-slate-800 dark:text-slate-100">
+                      {text}
+                    </span>
+                    <QuestionDiagram
+                      svg={current.optionDiagrams?.[label]}
+                      alt={`Option ${label} diagram`}
+                      compact
+                    />
                   </span>
                 </button>
               );

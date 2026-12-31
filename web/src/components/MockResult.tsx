@@ -23,6 +23,7 @@ import {
   type MockQuestionResult,
 } from '../utils/mockEngine';
 import { formatClock, formatMarks, languageLabel } from '../utils/mockExams';
+import { MissingDiagramNotice, QuestionDiagram } from './QuestionDiagram';
 
 interface MockResultProps {
   paper: MockPaper | null;
@@ -101,6 +102,15 @@ const ReviewCard: React.FC<{
         {q.question}
       </p>
 
+      <QuestionDiagram svg={q.diagram} alt={`Question ${q.number} diagram`} />
+      <MissingDiagramNotice
+        question={q.question}
+        topic={q.topic}
+        hasDiagram={Boolean(
+          q.diagram || (q.optionDiagrams && Object.keys(q.optionDiagrams).length > 0)
+        )}
+      />
+
       <div className="grid gap-1.5">
         {(['A', 'B', 'C', 'D'] as const).map((label) => {
           const text = q.options?.[label];
@@ -128,7 +138,14 @@ const ReviewCard: React.FC<{
               >
                 {label}
               </span>
-              <span className="flex-1 whitespace-pre-wrap leading-relaxed">{text}</span>
+              <span className="flex-1 min-w-0">
+                <span className="block whitespace-pre-wrap leading-relaxed">{text}</span>
+                <QuestionDiagram
+                  svg={q.optionDiagrams?.[label]}
+                  alt={`Option ${label} diagram`}
+                  compact
+                />
+              </span>
               {isCorrectOpt && (
                 <span className="shrink-0 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-0.5">
                   <CheckCircle2 className="w-3.5 h-3.5" /> Sahi
