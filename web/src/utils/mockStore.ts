@@ -50,10 +50,26 @@ export interface MockAttempt {
   summary?: AttemptSummary;
 }
 
+/** A question that has already appeared in a generated test (used to prevent repeats). */
+export interface MockSeenQuestion {
+  /** Normalized question key (lowercase, punctuation/space normalized). */
+  k: string;
+  /** Short display text passed to the AI as "do not repeat". */
+  t: string;
+  /** Exam id this question belongs to. */
+  e: string;
+  /** Section name (optional, used to pick relevant avoid-list items). */
+  s?: string;
+  ts: number;
+}
+
 const PAPERS_KEY = 'aruu_mock_papers_v1';
 const ATTEMPTS_KEY = 'aruu_mock_attempts_v1';
+const SEEN_KEY = 'aruu_mock_seen_v1';
 const MAX_PAPERS = 10;
 const MAX_ATTEMPTS = 40;
+const MAX_SEEN = 1200;
+const SEEN_TEXT_LIMIT = 180;
 
 function hasStorage(): boolean {
   try {
@@ -87,6 +103,16 @@ function safeSet(key: string, value: unknown): boolean {
 
 export function newMockId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Normalizes question text so the same question in different spacing/punctuation is caught. */
+export function normalizeQuestionKey(s: string): string {
+  return (s || '')
+    .toLowerCase()
+    .replace(/[\s\u00a0]+/g, ' ')
+    .replace(/[^\p{L}\p{N} ]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 // ───────────────────────────── Papers ─────────────────────────────
@@ -158,6 +184,64 @@ export function saveMockPaper(paper: MockPaper): boolean {
     if (safeSet(PAPERS_KEY, slim)) return true;
   }
   return safeSet(PAPERS_KEY, [paper]);
+}
+
+// ────────────────────────── Seen questions ──────────────────────────
+// Ledger of every question ever generated so naye tests me purane questions
+// repeat na hon (sab exams/sections ke liye). Oldest entries drop after MAX_SEEN.
+
+export function loadSeenQuestions(): MockSeenQuestion[] {
+  const list = safeGet<MockSeenQuestion[]>(SEEN_KEY, []);
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (e) =>
+      e &&
+      typeof e.k === 'string' &&
+      e.k.length > 0 &&
+      typeof e.t === 'string' &&
+      typeof e.e === 'string'
+  );
+}
+
+/**
+ * Records generated questions into the no-repeat ledger. Idempotent by normalized
+ * question key. Returns false only if storage write keeps failing even after trimming.
+ */
+export function recordSeenQuestions(
+  examId: string,
+  questions: Array<{ question: string; section?: string }>
+): boolean {
+  const existing = loadSeenQuestions();
+  const seenKeys = new Set(existing.map((e) => e.k));
+  const now = Date.now();
+  const added: MockSeenQuestion[] = [];
+  let i = 0;
+  for (const q of questions) {
+    const text = (q?.question || '').trim();
+    const k = normalizeQuestionKey(text);
+    if (!k || seenKeys.has(k)) continue;
+    seenKeys.add(k);
+    added.push({
+      k,
+      t: text.replace(/\s+/g, ' ').slice(0, SEEN_TEXT_LIMIT),
+      e: examId || 'unknown',
+      s: q.section,
+      ts: now + i,
+    });
+    i++;
+  }
+  if (added.length === 0) return true;
+  const merged = [...existing, ...added];
+  const full = merged.slice(-MAX_SEEN);
+  if (safeSet(SEEN_KEY, full)) return true;
+  // Quota fallback: keep fewer old entries, always keep the newest ones.
+  if (safeSet(SEEN_KEY, merged.slice(-Math.floor(MAX_SEEN / 2)))) return true;
+  if (safeSet(SEEN_KEY, added.slice(-200))) return true;
+  return false;
+}
+
+export function clearSeenQuestions(): void {
+  safeSet(SEEN_KEY, []);
 }
 
 // ──────────────────────────── Attempts ────────────────────────────

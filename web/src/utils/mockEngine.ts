@@ -1,6 +1,18 @@
 import { parseQuiz, type QuizQuestion } from './quiz';
-import type { AttemptSummary, MockAttempt, MockPaper, MockQuestion } from './mockStore';
-import { newMockId } from './mockStore';
+import type {
+  AttemptSummary,
+  MockAttempt,
+  MockPaper,
+  MockQuestion,
+  MockSeenQuestion,
+} from './mockStore';
+import {
+  loadPapers,
+  loadSeenQuestions,
+  newMockId,
+  normalizeQuestionKey,
+  recordSeenQuestions,
+} from './mockStore';
 import type { MockSectionPlan, MockSpec } from './mockExams';
 import { formatMarks, languagePrompt } from './mockExams';
 
@@ -52,7 +64,7 @@ export const MOCK_BATCH_SCHEMA = {
 export const MOCK_GENERATOR_INSTRUCTION = `You are an expert Indian government competitive exam paper setter. Return ONLY one valid JSON object matching the provided schema (no markdown, no extra text).
 Rules:
 - Create EXACTLY the requested number of fresh, exam-level MCQs for the given exam, stage, section and topic list.
-- Follow the official exam difficulty: include easy, medium and hard questions. Never repeat or paraphrase a question.
+- Follow the official exam difficulty: include easy, medium and hard questions. Never repeat or paraphrase any question — especially questions listed under "Already created questions" (from this test or earlier tests of any exam).
 - Write ALL text (question, options, solution, shortcut) strictly in the requested language.
 - Every question MUST have exactly 4 options A, B, C, D and exactly ONE correct option; "correct" must be the letter "A", "B", "C" or "D". Verify calculations and facts before writing.
 - "solution" must be a clear 2-5 line explanation. "shortcut" must be a one-line exam trick / memory tip (empty string "" if none).
@@ -69,7 +81,7 @@ export function buildBatchPrompt(
   const topicsLine = section.topics.join(', ');
   const avoid =
     recentTexts.length > 0
-      ? `\nAlready created questions (DO NOT repeat or paraphrase these):\n${recentTexts
+      ? `\nAlready created questions in this test and earlier tests (DO NOT repeat or paraphrase these):\n${recentTexts
           .map((t, i) => `${i + 1}. ${t.replace(/\s+/g, ' ').slice(0, 150)}`)
           .join('\n')}`
       : '';
@@ -143,14 +155,6 @@ async function fetchWithTimeout(
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
-}
-
-function normalizeQuestionText(s: string): string {
-  return (s || '')
-    .toLowerCase()
-    .replace(/[\s\u00a0]+/g, ' ')
-    .replace(/[^\p{L}\p{N} ]/gu, '')
-    .trim();
 }
 
 function resolveTopic(raw: string | undefined, allowed: string[], fallback: string): string {
@@ -236,6 +240,8 @@ export interface MockProgress {
 export interface GenerateMockOptions {
   signal?: AbortSignal;
   existing?: MockQuestion[];
+  /** Extra question texts that must never appear in the generated paper. */
+  avoidQuestions?: string[];
   onProgress?: (progress: MockProgress) => void;
 }
 
@@ -395,10 +401,57 @@ export async function generateMockPaper(
   spec: MockSpec,
   opts: GenerateMockOptions = {}
 ): Promise<MockPaper> {
-  const { signal, onProgress, existing = [] } = opts;
+  const { signal, onProgress, existing = [], avoidQuestions = [] } = opts;
   if (signal?.aborted) throw makeAbortError();
 
   const total = spec.sections.reduce((sum, s) => sum + s.count, 0);
+
+  // No-repeat ledger: every question from earlier tests (all exams) plus legacy saved
+  // papers (generated before the ledger existed) must be avoided in this new paper.
+  const legacyPapers = loadPapers();
+  const mergedSeen = new Map<string, MockSeenQuestion>();
+  for (const e of loadSeenQuestions()) mergedSeen.set(e.k, e);
+  for (const p of legacyPapers) {
+    for (const q of p.questions || []) {
+      const text = (q?.question || '').trim();
+      const k = normalizeQuestionKey(text);
+      if (!k || mergedSeen.has(k)) continue;
+      mergedSeen.set(k, {
+        k,
+        t: text.replace(/\s+/g, ' ').slice(0, 180),
+        e: p.spec?.examId || 'unknown',
+        s: q.section,
+        ts: p.createdAt || 0,
+      });
+    }
+  }
+  const extraAvoidTexts: string[] = [];
+  for (const raw of avoidQuestions) {
+    const text = (raw || '').trim();
+    const k = normalizeQuestionKey(text);
+    if (!k || mergedSeen.has(k)) continue;
+    mergedSeen.set(k, { k, t: text.replace(/\s+/g, ' ').slice(0, 180), e: 'other', ts: 0 });
+    extraAvoidTexts.push(text);
+  }
+  const sortedSeen = [...mergedSeen.values()].sort((a, b) => b.ts - a.ts);
+  const pickAvoidForSection = (sectionName: string): string[] => {
+    const sameSection: string[] = [];
+    const sameExam: string[] = [];
+    const otherExam: string[] = [];
+    for (const e of sortedSeen) {
+      if (e.e === spec.examId) {
+        if (e.s === sectionName) {
+          if (sameSection.length < 18) sameSection.push(e.t);
+        } else if (sameExam.length < 8) {
+          sameExam.push(e.t);
+        }
+      } else if (otherExam.length < 6) {
+        otherExam.push(e.t);
+      }
+      if (sameSection.length >= 18 && sameExam.length >= 8 && otherExam.length >= 6) break;
+    }
+    return [...extraAvoidTexts, ...sameSection, ...sameExam, ...otherExam];
+  };
 
   interface SectionState {
     sec: MockSectionPlan;
@@ -425,8 +478,10 @@ export async function generateMockPaper(
     };
   });
 
-  const seen = new Set<string>();
-  sectionStates.forEach((st) => st.items.forEach((q) => seen.add(normalizeQuestionText(q.question))));
+  // Local dedupe guard: rejects duplicates within this paper AND any question from
+  // earlier tests (ledger + saved papers). Rejected items trigger shortfall retries.
+  const seen = new Set<string>(mergedSeen.keys());
+  sectionStates.forEach((st) => st.items.forEach((q) => seen.add(normalizeQuestionKey(q.question))));
   const previewBySection = new Map<string, number>();
 
   const emitProgress = () => {
@@ -454,10 +509,13 @@ export async function generateMockPaper(
     st.status = 'generating';
     emitProgress();
 
-    const maxRequests = Math.ceil(sec.count / MOCK_BATCH_SIZE) + 4;
+    // Extra requests give room for retries when the model returns questions that
+    // were already used in earlier tests (rejected locally and re-requested).
+    const maxRequests = Math.ceil(sec.count / MOCK_BATCH_SIZE) + 6;
     let requests = 0;
     let zeroStreak = 0;
     const systemInstruction = `${MOCK_GENERATOR_INSTRUCTION}\n\nEXAM: ${spec.examName} — ${spec.stageName}\nSECTION: ${sec.name} (${sec.subject})\nLANGUAGE: ${languagePrompt(spec.language)}`;
+    const baseAvoid = pickAvoidForSection(sec.name);
 
     while (items.length < sec.count) {
       if (signal?.aborted) throw makeAbortError();
@@ -466,7 +524,15 @@ export async function generateMockPaper(
 
       const need = Math.min(MOCK_BATCH_SIZE, sec.count - items.length);
       const startNumber = items.length + 1;
-      const recentTexts = items.slice(-18).map((q) => q.question);
+      const recentTexts: string[] = [];
+      const recentKeys = new Set<string>();
+      for (const t of [...items.slice(-18).map((q) => q.question), ...baseAvoid]) {
+        const k = normalizeQuestionKey(t);
+        if (!k || recentKeys.has(k)) continue;
+        recentKeys.add(k);
+        recentTexts.push(t);
+        if (recentTexts.length >= 40) break;
+      }
       const prompt = buildBatchPrompt(spec, sec, startNumber, need, recentTexts);
 
       const raw = await requestBatchWithFallback({
@@ -494,7 +560,7 @@ export async function generateMockPaper(
       let added = 0;
       for (const q of parsed) {
         if (items.length >= sec.count) break;
-        const key = normalizeQuestionText(q.question);
+        const key = normalizeQuestionKey(q.question);
         if (!key || seen.has(key)) continue;
         seen.add(key);
         items.push(q);
@@ -558,6 +624,15 @@ export async function generateMockPaper(
       questions,
       [{ name: 'Paper', missing: total - questions.length }]
     );
+  }
+
+  // Remember every question in this paper so future tests (any exam / mode) never
+  // repeat them. Also backfill older saved papers into the ledger.
+  recordSeenQuestions(spec.examId, questions);
+  for (const p of legacyPapers) {
+    if (p.questions?.length) {
+      recordSeenQuestions(p.spec?.examId || 'unknown', p.questions);
+    }
   }
 
   return {

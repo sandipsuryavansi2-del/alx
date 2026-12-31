@@ -324,12 +324,14 @@ const GeneratingView: React.FC<{
 
 // ─────────────────────────── Exam detail view ───────────────────────────
 
-const ExamDetailView: React.FC<{
+export const ExamDetailView: React.FC<{
   exam: ExamPattern;
   onBack: () => void;
   onStart: (spec: MockSpec, opts?: { fresh?: boolean }) => void;
   onStartCached: (paper: MockPaper) => void;
-}> = ({ exam, onBack, onStart, onStartCached }) => {
+  onResume: (attempt: MockAttempt) => void;
+  onViewResult: (attempt: MockAttempt) => void;
+}> = ({ exam, onBack, onStart, onStartCached, onResume, onViewResult }) => {
   const [language, setLanguage] = useState<MockLanguage>(() => readSavedLanguage());
   const [sectionId, setSectionId] = useState<string>(() => exam.sections[0]?.id || '');
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
@@ -337,6 +339,19 @@ const ExamDetailView: React.FC<{
 
   const fullSpec = useMemo(() => buildFullSpec(exam, language), [exam, language]);
   const cachedFull = useMemo(() => findCachedPaper(fullSpec.cacheKey), [fullSpec]);
+
+  // Every saved paper of this exam (Full / Section / Topic, any language) — shown
+  // in the exam's own section so tests stay reachable after generation/restart.
+  const savedPapers = useMemo(
+    () =>
+      loadPapers()
+        .filter((p) => p.spec?.examId === exam.id && p.questions.length > 0)
+        .sort((a, b) => b.createdAt - a.createdAt),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [exam.id, cachedFull?.id]
+  );
+  const savedActive = useMemo(() => activeAttempts(), [exam.id, cachedFull?.id]);
+  const savedSubmitted = useMemo(() => submittedAttempts(), [exam.id, cachedFull?.id]);
 
   const activeSection = exam.sections.find((s) => s.id === sectionId) || exam.sections[0];
   const pace = secondsPerQuestion(exam);
@@ -373,6 +388,10 @@ const ExamDetailView: React.FC<{
     if (!activeSection || selectedTopics.length === 0) return null;
     return buildTopicSpec(exam, activeSection.id, selectedTopics, topicCount, language);
   }, [exam, activeSection, selectedTopics, topicCount, language]);
+  const cachedTopic = useMemo(
+    () => (topicSpec ? findCachedPaper(topicSpec.cacheKey) : undefined),
+    [topicSpec]
+  );
 
   const topicDuration = roundDuration(topicCount * pace);
   const topicMarks = topicCount * mpc;
@@ -573,9 +592,108 @@ const ExamDetailView: React.FC<{
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
             Paper ek baar ban jaye to save rehta hai — dobara kholte hi turant milta hai; "Fresh" se naye
-            questions milenge.
+            questions milenge (purane tests ka koi question repeat nahi hoga).
           </div>
         </div>
+
+        {/* Saved tests of this exam */}
+        {savedPapers.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                <FileCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-300" /> Saved Tests —{' '}
+                {exam.shortName} ({savedPapers.length})
+              </div>
+              <span className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400">
+                Resume / result / dobara attempt
+              </span>
+            </div>
+            <div className="grid gap-2">
+              {savedPapers.map((paper) => {
+                const paperActive = savedActive
+                  .filter((a) => a.paperId === paper.id)
+                  .sort((a, b) => b.startedAt - a.startedAt)[0];
+                const paperResult = savedSubmitted
+                  .filter((a) => a.paperId === paper.id)
+                  .sort(
+                    (a, b) => (b.submittedAt || b.startedAt) - (a.submittedAt || a.startedAt)
+                  )[0];
+                const modeText =
+                  paper.spec.mode === 'full'
+                    ? 'Full Mock'
+                    : paper.spec.mode === 'section'
+                      ? 'Section Test'
+                      : 'Topic Test';
+                return (
+                  <div
+                    key={paper.id}
+                    className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/[0.03] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {paper.spec.title}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {modeText} · {languageLabel(paper.spec.language)} · {paper.questions.length} Q ·{' '}
+                          {fmtDate(paper.createdAt)}
+                        </div>
+                      </div>
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        {paperActive ? (
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                            Chalu
+                          </span>
+                        ) : paperResult?.summary ? (
+                          <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold tabular-nums">
+                            {fmtNum(paperResult.summary.score)}/{fmtNum(paperResult.summary.maxMarks)}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-lg bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300 text-[10px] font-bold">
+                            Saved
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {paperActive ? (
+                        <button
+                          type="button"
+                          onClick={() => onResume(paperActive)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
+                        >
+                          <Play className="w-3.5 h-3.5" /> Resume Test
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onStartCached(paper)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold"
+                        >
+                          <Play className="w-3.5 h-3.5" />{' '}
+                          {paperResult ? 'Dobara attempt karo' : 'Test start karo'}
+                        </button>
+                      )}
+                      {paperResult && (
+                        <button
+                          type="button"
+                          onClick={() => onViewResult(paperResult)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 text-xs font-bold hover:border-fuchsia-400/60"
+                        >
+                          <Trophy className="w-3.5 h-3.5" /> Result dekho
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Is exam ke generated papers yahan save rehte hain. Naya test (Fresh / Section / Topic)
+              generate karne par purane tests ka koi question repeat nahi hoga.
+            </div>
+          </div>
+        )}
 
         {/* Section-wise tests */}
         <div className="space-y-2.5">
@@ -611,14 +729,25 @@ const ExamDetailView: React.FC<{
                     {def.topics.slice(0, 4).join(' · ')}
                     {def.topics.length > 4 ? ` · +${def.topics.length - 4} more` : ''}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onStart(spec)}
-                    className="mt-auto w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    {cached ? 'Saved Section Test kholo (instant)' : 'Section Test start karo'}
-                  </button>
+                  <div className="mt-auto grid gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onStart(spec)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      {cached ? 'Saved Section Test kholo (instant)' : 'Section Test start karo'}
+                    </button>
+                    {cached && (
+                      <button
+                        type="button"
+                        onClick={() => onStart(spec, { fresh: true })}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-fuchsia-500/50 text-fuchsia-700 dark:text-fuchsia-300 text-xs font-bold"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> Fresh Section Test banao
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -722,14 +851,28 @@ const ExamDetailView: React.FC<{
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={!topicSpec}
-              onClick={() => topicSpec && onStart(topicSpec)}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-fuchsia-600 to-pink-600 text-white text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Sparkles className="w-4 h-4" /> Topic Test generate karo ({topicCount} Q)
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={!topicSpec}
+                onClick={() => topicSpec && onStart(topicSpec)}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-fuchsia-600 to-pink-600 text-white text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Sparkles className="w-4 h-4" />{' '}
+                {cachedTopic
+                  ? `Saved Topic Test kholo (${cachedTopic.questions.length} Q · instant)`
+                  : `Topic Test generate karo (${topicCount} Q)`}
+              </button>
+              {cachedTopic && topicSpec && (
+                <button
+                  type="button"
+                  onClick={() => onStart(topicSpec, { fresh: true })}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-fuchsia-500/50 text-fuchsia-700 dark:text-fuchsia-300 text-sm font-bold"
+                >
+                  <RefreshCw className="w-4 h-4" /> Fresh Topic Test banao ({topicCount} Q)
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -775,6 +918,15 @@ const HomeView: React.FC<{
 }) => {
   const exams = useMemo(() => searchExams(query, category), [query, category]);
   const recentHistory = history.slice(0, 6);
+  const savedCountByExam = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of paperMap.values()) {
+      if (p.questions.length > 0 && p.spec?.examId) {
+        counts.set(p.spec.examId, (counts.get(p.spec.examId) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [paperMap]);
 
   return (
     <div className="h-full overflow-y-auto px-3 py-4 sm:px-5 bg-slate-50 dark:bg-[#07070f]">
@@ -925,6 +1077,11 @@ const HomeView: React.FC<{
                       {exam.approx && (
                         <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
                           Approx
+                        </span>
+                      )}
+                      {(savedCountByExam.get(exam.id) || 0) > 0 && (
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                          {savedCountByExam.get(exam.id)} saved
                         </span>
                       )}
                     </div>
@@ -1491,6 +1648,8 @@ export const MockTestView: React.FC = () => {
         onBack={() => setView({ kind: 'home' })}
         onStart={startSpec}
         onStartCached={startAttemptFromPaper}
+        onResume={resumeAttempt}
+        onViewResult={viewResult}
       />
     );
   }
