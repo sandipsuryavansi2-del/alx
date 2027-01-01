@@ -1,4 +1,4 @@
-# ARUU AI — Android App (v1.0.36)
+# ARUU AI — Android App (v1.0.37)
 
 ARUU AI web app ka poora Android Studio project (Kotlin + Jetpack Compose + WebView).
 Web app ka production build (`dist`) APK ke andar bundle hai, is liye app bina internet ke bhi
@@ -9,6 +9,7 @@ open hoti hai (AI features ke liye internet chahiye). Web ke saare features Andr
 | **AI Chat** (Gemini built-in + streaming SSE) | Native Kotlin `AiEndpoints` → Gemini Interactions API, SSE stream bridge ke zariye |
 | **Free Test** (17 government exams ke full mock, section & topic tests; Hindi/English/Hinglish) | `/api/ai/chat` batched streaming JSON-schema question generation + AI-generated inline SVG diagrams (Venn diagram, figures, mirror/water image, seating, blood relation), per-exam saved tests, zero-repeat question bank, timer, palette, negative-marking score, analysis & review web app me (localStorage) |
 | **Voice Assistant / Voice Studio** (STT + TTS, Hindi/English voices) | Native Android `SpeechRecognizer` + `TextToSpeech` (Web Speech API shim) |
+| **TinyASR Studio** (on-device speech-to-text: live mic + audio/video files + audio download) | Official TinyASR WebAssembly (`assets/tinyasr/*.wasm`, Apache-2.0) in Web Workers; AudioWorklet 16 kHz mic capture (`getUserMedia` → runtime `RECORD_AUDIO`); tinylid auto language detection; 37 models downloaded once from HuggingFace/GitHub mirror & cached in Cache Storage; WAV/original downloads via MediaStore |
 | **Auto Developer** (project generate, live preview, ZIP import, fix) | `/api/ai/generate-project` + `/api/ai/fix-project` native port (markers + JSON schema) |
 | **PDF Maker / PDF AI** (text extract, summary, chat) | `/api/ai/analyze-pdf` (Gemini file input) + web PDF engine |
 | **Image Analyzer** | `/api/ai/analyze-image` (vision input) |
@@ -42,8 +43,8 @@ open hoti hai (AI features ke liye internet chahiye). Web ke saare features Andr
 5. APK ko phone par install karein (Unknown sources / Install unknown apps allow karein).
 
 > Note: Is project ko sandbox me Android SDK 35 + Gradle 8.9 ke sath compile karke debug APK verify ki gayi hai
-> (`assembleDebug`, package `com.aruu.ai.app`, versionName `1.0.36`). Sath me ready-to-install debug APK
-> (`ARUU-AI-v1.0.36-debug.apk`) bhi alag se di gayi hai — sirf install karke test karna ho to wahi use karein.
+> (`assembleDebug`, package `com.aruu.ai.app`, versionName `1.0.37`). Sath me ready-to-install debug APK
+> (`ARUU-AI-v1.0.37-debug.apk`) bhi alag se di gayi hai — sirf install karke test karna ho to wahi use karein.
 > Play Store / release ke liye Android Studio me apni signing key ke sath **Generate Signed APK** karein.
 > (Release R8 build is sandbox ki limited memory par complete nahi hua; ProGuard keep rules `proguard-rules.pro` me mojood hain.)
 
@@ -80,6 +81,7 @@ ARUU-AI-Android-App/
         ├── assets/
         │   ├── index.html, assets/…, src/assets/images/…   ← web app ka production build (dist)
         │   ├── aruu/shim.js                                 ← document-start JS shim
+        │   ├── tinyasr/                                     ← TinyASR wasm runtime + LICENSE-tinyasr.txt (Apache-2.0)
         │   └── exports/web-source.zip, android-template.zip ← Export ZIP features
         ├── res/                                            ← icons, theme, strings
         └── java/com/aruu/ai/app/
@@ -106,6 +108,7 @@ ARUU-AI-Android-App/
      native OkHttp proxy ko (CORS-free, streaming SSE support, AbortController support).
    - `speechSynthesis` / `SpeechSynthesisUtterance` → Android TTS.
    - `SpeechRecognition` / `webkitSpeechRecognition` → Android SpeechRecognizer (runtime mic permission maangta hai).
+   - `getUserMedia({audio:true})` (TinyASR mic recording) → WebView `onPermissionRequest` runtime `RECORD_AUDIO` permission maang kar grant karta hai.
    - Blob/data downloads (`<a download>`, `URL.createObjectURL`) → `Downloads/ARUU AI/` me save.
    - `navigator.clipboard.writeText`, `window.open` external links.
 3. Header me inject hone wala **⚙ gear button** native settings screen kholta hai.
@@ -117,7 +120,7 @@ ARUU-AI-Android-App/
 | Permission | Kyun |
 |---|---|
 | `INTERNET` | AI API calls, providers, fonts |
-| `RECORD_AUDIO` | Voice input (Assistant, Voice Studio) — runtime par maanga jata hai |
+| `RECORD_AUDIO` | Voice input (Assistant, Voice Studio) aur TinyASR Studio mic recording — runtime par maanga jata hai |
 | `WRITE_EXTERNAL_STORAGE` (maxSdk 28) | Purane Android par downloads |
 | Torch / volume / brightness / apps | Features Hub → Phone Control (best-effort; brightness ke liye system "Modify system settings" chahiye ho sakta hai) |
 
@@ -129,6 +132,8 @@ ARUU-AI-Android-App/
 - **TTS / Speech Recognition** phone ke installed engines par depend karte hain (Google Speech Services / Google TTS).
   Agar koi engine na ho to Voice features error dikha sakte hain — Play Store se "Speech Recognition & Synthesis" aur
   "Google" app update karein.
+- **TinyASR Studio:** speech engine (WASM + Silero VAD + tinylid) app me bundled hai, lekin 37 speech models (~30–38 MB each, gzip) size ki wajah se APK me nahi hain — pehli baar kisi model ko use karne par internet chahiye (HuggingFace `TelegramMessenger/TinyASR`, fallback GitHub raw), phir wo device ke Cache Storage me save rehta hai aur offline chalta hai. Live mic ke liye updated Android System WebView (WebAssembly + AudioWorklet + DecompressionStream) chahiye; purane WebView par saaf error message dikhta hai. Audio processing poori tarah device par hoti hai — koi audio server par nahi jata.
+- **TinyASR downloads:** recording ka 16 kHz mono WAV aur uploaded file ka WAV/original file `Downloads/ARUU AI` me save hote hain. Android WebView bridge se bahut badi files (original > ~50 MB, WAV > ~80 MB) memory safe limit ki wajah se refuse hoti hain aur message dikhata hai.
 - **Phone Control** me Recents key / Do Not Disturb / kuch system actions third-party apps ke liye Android block karta hai;
   wahan app log me saaf reason dikhata hai.
 - **Release build** ProGuard/R8 enabled hai; bridge class aur OkHttp ke keep rules `proguard-rules.pro` me hain.
@@ -138,7 +143,8 @@ ARUU-AI-Android-App/
 
 ## 6. Version
 
-- Package: `com.aruu.ai.app` · Label: **ARUU AI** · versionName `1.0.36` (versionCode 37)
+- Package: `com.aruu.ai.app` · Label: **ARUU AI** · versionName `1.0.37` (versionCode 38)
+- v1.0.37: **TinyASR Studio — On-device Speech to Text + Audio Download** — (1) Naya **TinyASR Studio** (Features Hub → TinyASR Studio, aur Special Voice Assistant me "TinyASR Studio" tab) official TinyASR WebAssembly engine (single-thread, offline runtime) par chalta hai — audio processing poori tarah device par hoti hai, koi audio server par nahi jata. (2) **Live recording:** mic se bolte hi transcript live banta hai (committed words + live partial tail); auto mode me **tinylid** bhasha pehchan kar sahi model khud chunta hai aur zarurat par ab tak ki recording ko naye model me replay karta hai. 37 speech models (English, Hindi, Marathi, Urdu, Bengali, Tamil, Telugu, Gujarati, Punjabi, Arabic, Chinese, Spanish, French, German, Russian, Japanese, Korean, Turkish, aur zyada) manual dropdown se bhi choose ho sakte hain, har model ke andar language/script variant (jaise Hindi Devanagari / Marathi Devanagari / Urdu). (3) **Audio/video file transcription:** file choose karo ya card par drag & drop — Web Audio se 16 kHz mono me decode hoke transcribe hoti hai, progress % aur realtime speed ke saath; auto mode me tinylid pehle language detect karta hai (short/unsure audio par likeliest known language ya saved language). (4) **Audio download:** har recording ka exact 16 kHz mono 16-bit WAV "Save audio (WAV)" se download hota hai (browser me file download, Android app me `Downloads/ARUU AI`); uploaded file ke liye 16 kHz WAV aur original audio/video file — dono download ho sakti hain. Transcript me kisi bhi word par click karo to audio wahin se play hota hai aur bolta hua word highlight rehta hai; Copy, TXT aur SRT subtitles download bhi hain. (5) Models pehli baar use par HuggingFace (`TelegramMessenger/TinyASR`) se download hote hain (GitHub raw fallback), live progress ke saath, aur Cache Storage me save ho jate hain — agla use offline. Engine WASM (`tinyasr.wasm` / `tinyasr-relaxed.wasm` relaxed-SIMD fallback) aur Apache-2.0 license app me bundled hain; "Model cache clear karo" button bhi hai. (6) Android WebView ab `getUserMedia` mic permission popup properly maangta hai (runtime `RECORD_AUDIO` request, camera ke saath sequential) aur mic se silence aane par processed-audio fallback + input status dikhata hai. Baaki saare existing features waise hi kaam karte hain.
 - v1.0.36: **Reasoning Diagrams — Venn diagram & figure questions me actual diagram** — (1) Free Test ke Reasoning (aur Maths/geometry) questions me jahan figure/diagram ki zarurat hoti hai, wahan ab **actual diagram** aata hai — AI question ke saath inline **SVG diagram** generate karta hai aur app use question card + options + result review me render karti hai. (2) **Venn Diagram** questions me hamesha actual Venn diagram (circles + labels/numbers) hota hai; **seating arrangement, blood relation/family tree, direction sense, mirror image, water image, paper folding/cutting, figure series, counting/embedded/hidden figures, dice/cube, geometry/graph** jaise questions ke liye bhi diagram banta hai; figure-based options (mirror image, figure series, odd figure) ke liye option diagrams (`optionDiagrams`) bante hain. (3) Local validation: agar koi question figure/आकृति/Venn diagram maang raha hai lekin usme valid diagram nahi hai, to wo question **reject** hota hai aur AI se feedback ke saath dobara generate karwaya jata hai — is liye diagram ke bina aisa question aata hi nahi. Purani saved papers ke diagram-less figure questions par \"naya Fresh test generate karo\" notice dikhta hai. (4) Diagrams sanitized SVG hain (scripts/event handlers/external links strip) aur offline `<img>` data URL se render hote hain — internet ke bina bhi dikhte hain, dark mode me bhi readable. Generation output token limit 16384 kiya gaya taaki 10 questions + diagrams poore aayein.
 - v1.0.35: **Free Test upgrade — Saved Tests per exam + Zero Repeat Questions** — (1) Har exam section (jaise **SSC GD**) me ab **Saved Tests** list dikhti hai: us exam ke saare generated Full Mock, Section Test aur Topic Test papers (title, mode, language, questions, date, last score) ke saath **Resume Test** (chalu test), **Result dekho** (submitted score), aur **Test start karo / Dobara attempt karo**. Home ke exam card par bhi "N saved" badge dikhta hai, is liye GD test generate hone ke baad hamesha SSC GD section me save milta hai (app restart ke baad bhi, localStorage). (2) Naya test generate karne par **purane kisi bhi test ka question repeat nahi hota** — har generated question normalized key ke saath localStorage seen-ledger me save hota hai; naye paper me AI ko pehle ke questions ki avoid-list di jati hai aur locally duplicate/purane questions reject hoke shortfall retry se fresh questions liye jate hain. Purane saved papers (v1.0.34 tak ke) auto backfill hote hain. (3) Sab exams/modes par apply: Full Mock, Section Test, Topic Test, aur Result se "New Fresh Mock" — sab me purane questions avoid hote hain; Section aur Topic tests ke liye bhi ab **Fresh Section Test banao / Fresh Topic Test banao** buttons hain (jab saved test pehle se ho).
 - v1.0.34: **Free Test — Sarkari Exam Mock Tests** — naya main **Free Test** tab (mobile bottom nav me bhi) jisme government exam search (Hindi/English/Hinglish, jaise "पुलिस", "रेलवे", "ssc gd", "bank clerk") + 17 exams ke exact patterns: SSC CGL Tier 1, SSC CHSL Tier 1, SSC GD Constable CBT (80 Q / 160 marks / 60 min / −0.25), SSC MTS Session 1, RRB NTPC CBT 1 & 2, RRB Group D, RRB ALP CBT 1, IBPS PO/Clerk Prelims, SBI PO Prelims, UPSC CSE GS Paper 1 & CSAT Paper 2, MPSC Rajyaseva Paper I & II, Maharashtra Police Constable, CTET Paper 1. Har exam ka **Full Mock** (exam pattern jitne questions, utna time, utne marks, wahi negative marking, live progress "X/N ready" + kitna baki), **Section Test**, aur **Topic Test** (10/20/25 Q) banao — language English / Hindi / Hinglish. AI questions batches me parallel generate hote hain (`gemini-3.5-flash-lite`, minimal thinking, strict JSON schema, streaming) with duplicate-check, shortfall retry, fallback aur partial-paper retry. Test me deadline-based timer (app band karke wapas aao to resume), question palette (answered/marked/visited), Mark for Review, Clear Response, Prev/Save & Next, time khatam par auto-submit; har answer localStorage me save. Submit ke baad score (negative marking ke sath), percentage, accuracy, attempt/time, break-even % aur smart analysis; section-wise performance bars, weak topics, aur **galat questions ka full review** (tumhara answer vs correct answer + detailed solution + short trick), filters (All/Wrong/Correct/Skipped/Marked), **Retry Wrong Questions**, **Practice Skipped**, **Retry Same Mock**, **New Fresh Mock** (paper cache se instant), aur attempt history/delete.

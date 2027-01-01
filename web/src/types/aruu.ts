@@ -5,6 +5,7 @@ export type MainTab = 'assistant' | 'voice' | 'test' | 'features' | 'pdf' | 'set
 export type FeatureModule =
   | 'autodev'
   | 'voice'
+  | 'tinyasr'
   | 'vision'
   | 'links'
   | 'control'

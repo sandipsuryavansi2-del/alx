@@ -71,15 +71,22 @@ class MainActivity : ComponentActivity() {
     private var pendingCameraUri: Uri? = null
     private var pendingCameraFile: File? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var pendingAudioWebPermissionRequest: PermissionRequest? = null
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (::nativeSpeech.isInitialized) nativeSpeech.onPermissionResult(granted)
+        // A WebView getUserMedia({audio:true}) request (TinyASR recording) may be waiting for this permission.
+        val audioReq = pendingAudioWebPermissionRequest
+        pendingAudioWebPermissionRequest = null
+        if (audioReq != null) {
+            if (granted) requestWebPermissionIfNeeded(audioReq) else audioReq.deny()
+        }
         if (!granted) {
             Toast.makeText(
                 this,
-                "Microphone permission is needed for voice input. Allow it from Android Settings → Apps → ARUU AI → Permissions.",
+                "Microphone permission is needed for voice input and TinyASR recording. Allow it from Android Settings → Apps → ARUU AI → Permissions.",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -92,7 +99,7 @@ class MainActivity : ComponentActivity() {
         pendingWebPermissionRequest = null
         if (req != null) {
             if (granted) {
-                grantWebPermission(req)
+                requestWebPermissionIfNeeded(req)
             } else {
                 req.deny()
                 Toast.makeText(
@@ -350,24 +357,7 @@ class MainActivity : ComponentActivity() {
                     request.deny()
                     return
                 }
-                val wantsVideo = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
-                if (wantsVideo &&
-                    ContextCompat.checkSelfPermission(
-                        this@MainActivity,
-                        Manifest.permission.CAMERA
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    pendingWebPermissionRequest?.deny()
-                    pendingWebPermissionRequest = request
-                    try {
-                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                    } catch (e: Exception) {
-                        pendingWebPermissionRequest = null
-                        request.deny()
-                    }
-                    return
-                }
-                grantWebPermission(request)
+                requestWebPermissionIfNeeded(request)
             }
 
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -411,6 +401,51 @@ class MainActivity : ComponentActivity() {
 
         wv.loadUrl("https://appassets.androidplatform.net/index.html")
         return wv
+    }
+
+    /**
+     * Grants a WebView media permission request, first asking Android for whichever runtime permission is
+     * still missing (microphone for getUserMedia audio — TinyASR recording & voice input — and camera for
+     * AR Camera FX). Missing permissions are requested one at a time; the launcher callbacks call this
+     * again until every requested resource is granted or denied.
+     */
+    private fun requestWebPermissionIfNeeded(request: PermissionRequest) {
+        val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+        val wantsVideo = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+        val audioGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val videoGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (wantsAudio && !audioGranted) {
+            pendingWebPermissionRequest?.deny()
+            pendingWebPermissionRequest = null
+            pendingAudioWebPermissionRequest?.deny()
+            pendingAudioWebPermissionRequest = request
+            if (!requestMicPermission()) {
+                pendingAudioWebPermissionRequest = null
+                request.deny()
+            }
+            return
+        }
+        if (wantsVideo && !videoGranted) {
+            pendingWebPermissionRequest?.deny()
+            pendingWebPermissionRequest = request
+            pendingAudioWebPermissionRequest?.deny()
+            pendingAudioWebPermissionRequest = null
+            try {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (e: Exception) {
+                pendingWebPermissionRequest = null
+                request.deny()
+            }
+            return
+        }
+        grantWebPermission(request)
     }
 
     private fun grantWebPermission(request: PermissionRequest) {

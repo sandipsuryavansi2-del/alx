@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AudioLines,
+  AudioWaveform,
   BrainCircuit,
   ChevronLeft,
   ChevronRight,
@@ -22,6 +23,7 @@ import { useAruu } from '../context/AruuContext';
 import type { FeatureModule } from '../types/aruu';
 import { AutoDeveloperView } from './AutoDeveloperView';
 import { VoiceStudioView } from './VoiceStudioView';
+import { TinyAsrStudioView } from './TinyAsrStudioView';
 import { FuturisticOrb, ORB_CATALOG } from './FuturisticOrb';
 import { AMBIENT_EFFECT_CATALOG, PET_CATALOG, PetSvg } from './FloatingPetOverlay';
 import { SafeMarkdown } from './SafeMarkdown';
@@ -34,6 +36,7 @@ import { VisualFxView } from './VisualFxView';
 const FEATURE_TABS: Array<{ id: FeatureModule; label: string; icon: React.ReactNode }> = [
   { id: 'autodev', label: 'Auto Developer', icon: <Code2 className="w-4 h-4" /> },
   { id: 'voice', label: 'Voice Studio', icon: <AudioLines className="w-4 h-4" /> },
+  { id: 'tinyasr', label: 'TinyASR Studio', icon: <AudioWaveform className="w-4 h-4" /> },
   { id: 'vision', label: 'Image AI', icon: <ImageIcon className="w-4 h-4" /> },
   { id: 'links', label: 'Link Analyzer', icon: <Globe className="w-4 h-4" /> },
   { id: 'control', label: 'Phone Control', icon: <Smartphone className="w-4 h-4" /> },
@@ -254,6 +257,7 @@ export const FeaturesHubView: React.FC = () => {
 
       {activeFeature === 'autodev' && <AutoDeveloperView />}
       {activeFeature === 'voice' && <VoiceStudioView />}
+      {activeFeature === 'tinyasr' && <TinyAsrStudioView />}
       {activeFeature === 'sketch' && <SketchStudioView />}
       {activeFeature === 'mcp' && <McpSkillsView />}
       {activeFeature === 'mindmap' && <MindMapView />}
